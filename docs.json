@@ -84,6 +84,8 @@
               "cloud/index",
               "cloud/quickstart",
               "cloud/connect-an-agent",
+              "cloud/hydrate",
+              "cloud/context-layer",
               "cloud/authentication",
               "cloud/architecture",
               "cloud/bring-your-own-bucket",

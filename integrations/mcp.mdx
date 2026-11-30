@@ -188,9 +188,49 @@ ingested. To embed with a remote API instead of locally, set `INFINO_MCP_EMBED_P
 See [Embeddings](/guides/embeddings).
 </Note>
 
+## Agent tools and the context layer
+
+On Infino Cloud, the server can also serve the [auto context layer](/cloud/context-layer):
+the table cards and join keys the platform builds from your data. These tools need two
+things.
+
+**1. The context layer is turned on for the account.** When the server starts, it asks
+Infino Cloud once whether the account has it. If it does, these tools appear:
+
+| Tool | What it does |
+| --- | --- |
+| `infino_describe_columns` | A table's column entries from its card: type, index role, rows with a value, distinct count, range, and most frequent values. Takes a column name or a `*` pattern, so the agent can look up columns on a wide table before it writes a statement. |
+| `infino_join_keys` | The keys two to eight tables join on, found from their values, each with the `ON` clause to paste into `infino_sql`. |
+| `infino_ask` | Only when `INFINO_MCP_ASK` is set. A retrieval agent on Infino Cloud answers a plain-language question: it runs the searches and SQL itself and returns the rows it found and the statement that produced them. Each call runs a model loop billed to the account. |
+
+`infino_sql` also checks joins. A statement that joins tables on columns other than the
+keys `infino_join_keys` found is refused, and the refusal names the keys to use.
+
+The tool list is fixed when the server starts. If the layer is turned on for your
+account later, restart your MCP client to get the tools.
+
+**2. Each table has a card.** The platform builds a table's card after the table is
+optimized, and after a [hydrate](/cloud/hydrate) load finishes (see
+[when cards are built](/cloud/context-layer#when-cards-are-built)).
+
+### Without them
+
+The other tools work either way. What the agent loses:
+
+- **Account without the context layer**, and every local or bucket connection: the
+  agent tools are not offered. The agent learns a table only from
+  `infino_describe_table` (column names and types) and from SQL it runs to explore the
+  values. It picks join columns by their names, and nothing checks the join.
+- **A table without a card yet**: `infino_describe_columns` and `infino_join_keys`
+  answer that the table has not been optimized since it was created. A join involving
+  that table is not checked, so the statement runs as written. The agent falls back to
+  `infino_describe_table`, as above.
+
 ## See also
 
 - [CLI](/cli) — the same retrieval from the terminal or a shell-native agent.
 - [Infino Cloud quickstart](/cloud/quickstart) — provision a hosted database to serve.
+- [Auto context layer](/cloud/context-layer) — the table cards and join keys behind the agent tools.
+- [Hydrate](/cloud/hydrate) — load a whole bucket into a table without client code.
 - [Quickstart](/quickstart) — the SDK walkthrough.
 - [infino-mcp on GitHub](https://github.com/infino-ai/infino-mcp) — full tool arguments and configuration.

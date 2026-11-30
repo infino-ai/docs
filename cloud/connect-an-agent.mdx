@@ -72,8 +72,17 @@ With the server connected, the agent can:
   both at once (`infino_hybrid_search`)
 
 Each tool call carries tens of rows, which suits a folder of documents or a small export.
-To load a whole corpus, use the [CLI](/cli) or an SDK against the same endpoint. The full
-tool list and configuration options are on the [MCP server](/integrations/mcp) page.
+To load a whole corpus, use [hydrate](/cloud/hydrate), the [CLI](/cli), or an SDK against
+the same endpoint. The full tool list and configuration options are on the
+[MCP server](/integrations/mcp) page.
+
+If your account has the [auto context layer](/cloud/context-layer), the agent also gets
+`infino_describe_columns` (a table's card: what each column holds) and `infino_join_keys`
+(the keys tables join on, found from their values), and its joins are checked against
+those keys. Each table needs a card first, which the platform builds after the table is
+optimized. Without the layer or a card, the agent works from column names and types and
+picks join columns by name. See
+[agent tools and the context layer](/integrations/mcp#agent-tools-and-the-context-layer).
 
 ## Try it
 
@@ -89,5 +98,6 @@ The agent will create the table, load the files, and report what it found.
 ## Next
 
 - [MCP server](/integrations/mcp): every tool and setting, including local and bucket storage.
+- [Auto context layer](/cloud/context-layer): the table cards and join keys built for agents.
 - [Authentication](/cloud/authentication): create and rotate API keys.
 - [Search](/guides/search): how keyword, vector, hybrid, and SQL queries work.
