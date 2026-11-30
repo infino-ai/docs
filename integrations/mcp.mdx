@@ -215,9 +215,10 @@ How they behave:
 - **Without a card yet, the regular API.** The platform builds a table's card in the
   background after the table is optimized, and after a [hydrate](/cloud/hydrate) load
   finishes (see [when cards are built](/cloud/context-layer#when-cards-are-built)).
-  Until a table has one, the agent uses the regular tools for it: `infino_describe_table`
-  for its columns, and a join involving it runs as written, unchecked.
-  `infino_describe_columns` and `infino_join_keys` say the table has no card yet.
+  Until a table has one, the server answers from the regular API for it:
+  `infino_describe_columns` lists the table's columns from its schema (names and types,
+  with `card: false`), `infino_join_keys` returns no keys, and a join involving the table
+  runs as written, unchecked.
 
 ## See also
 
