@@ -76,7 +76,8 @@ saying that the table has not been optimized since it was created.
 
 ## Using it from an agent
 
-The [Infino MCP server](/integrations/mcp) serves the context layer as tools:
-`infino_describe_columns` reads a table's card, and `infino_join_keys` returns the keys
-among tables. See [what the MCP server needs](/integrations/mcp#agent-tools-and-the-context-layer)
-for what changes with and without the layer and its cards.
+On an account with the layer turned on, the [Infino MCP server](/integrations/mcp) adds
+two tools to its usual ones: `infino_describe_columns` reads a table's card, and
+`infino_join_keys` returns the keys among tables. The MCP server's search, SQL and write
+tools work the same with or without the layer. See
+[context layer tools](/integrations/mcp#context-layer-tools-optional).

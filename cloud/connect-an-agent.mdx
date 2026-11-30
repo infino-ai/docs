@@ -76,13 +76,11 @@ To load a whole corpus, use [hydrate](/cloud/hydrate), the [CLI](/cli), or an SD
 the same endpoint. The full tool list and configuration options are on the
 [MCP server](/integrations/mcp) page.
 
-If your account has the [auto context layer](/cloud/context-layer), the agent also gets
-`infino_describe_columns` (a table's card: what each column holds) and `infino_join_keys`
-(the keys tables join on, found from their values), and its joins are checked against
-those keys. Each table needs a card first, which the platform builds after the table is
-optimized. Without the layer or a card, the agent works from column names and types and
-picks join columns by name. See
-[agent tools and the context layer](/integrations/mcp#agent-tools-and-the-context-layer).
+If your account has the [auto context layer](/cloud/context-layer) turned on, the agent
+also gets `infino_describe_columns` (a table's card: what each column holds) and
+`infino_join_keys` (the keys tables join on, found from their values). These are an
+addition: everything above works without them. See
+[context layer tools](/integrations/mcp#context-layer-tools-optional).
 
 ## Try it
 
