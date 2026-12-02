@@ -54,7 +54,8 @@ updates and deletes are fine; constant in-place mutation is the wrong workload.
 ### One writer per table
 
 **The trade.** Writes go through a single writer slot, so one writer commits to
-a table at a time. Readers are unbounded and never blocked.
+a table at a time, the same rule as Lucene's one `IndexWriter` per index.
+Readers are unbounded and never blocked.
 
 **Why.** A single writer makes each commit an atomic snapshot with no
 coordination service, no write locks for readers, and no compaction races.
