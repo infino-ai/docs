@@ -73,7 +73,7 @@ let docs = db.create_table(
 
 // One append is one atomic commit. Build `batch` as an Arrow RecordBatch
 // matching the schema (see the Quickstart).
-docs.append(&batch)?;
+docs.append(&batch, None)?;
 ```
 
 </CodeGroup>
