@@ -5,6 +5,8 @@ icon: "faucet"
 description: Point Infino Cloud at a bucket of Parquet, ORC, JSON, CSV, Iceberg, Delta Lake or an Elasticsearch snapshot, and the platform loads it into a table, picks the text indexes and embeddings, and can keep the table in sync with its source.
 ---
 
+import PreviewRoutes from "/snippets/preview-routes.mdx";
+
 Hydrate loads a dataset into an Infino Cloud table without you writing any ingestion
 code. You name where the data is. The platform reads it there, works out the schema,
 decides which columns get a full-text index and which get embedded, and writes the
@@ -14,6 +16,8 @@ table. No rows pass through your machine or through the API.
 Hydrate is turned on per account. Contact [support@infino.ai](mailto:support@infino.ai)
 to turn it on.
 </Note>
+
+<PreviewRoutes />
 
 ## What it reads
 
@@ -33,6 +37,21 @@ Delta Lake, and Elasticsearch snapshot repositories. If you leave `format` out, 
 are read as Parquet. Set `"format": "auto"` and hydrate detects the format from the
 files themselves.
 
+### Source kinds and formats in a request
+
+In a request, `source.kind` says where the files are:
+
+| `kind` | Fields | Reads |
+| --- | --- | --- |
+| `bucket` | `bucket`, `prefix` | Your own bucket, on the same cloud as the service. `prefix` is read as a folder: `team` reads `team/` and never `team-finance/`. An empty `prefix` reads the whole bucket. |
+| `public_s3` | `bucket`, `prefix`, `region` | A public AWS S3 bucket, read without credentials. Refused with `400` where public sources are not turned on. |
+| `prefix` | `prefix` | Files already staged in the database's own storage, as a key prefix relative to the database's root. Loaded once: it cannot be loaded with `sync`. |
+
+`format` takes one of `parquet` (the default), `orc`, `ndjson`, `csv`, `iceberg`,
+`delta`, `elasticsearch_snapshot` or `auto`. With `auto`, a source that holds files of
+more than one format is refused. `elasticsearch_snapshot` loads one index of a snapshot
+repository, which the request names in `snapshot`.
+
 ## What it builds
 
 Each load ends in an ordinary table that you can search and query like any other.
@@ -40,8 +59,8 @@ Each load ends in an ordinary table that you can search and query like any other
 - **Schema.** Taken from the files: from the Parquet or ORC footer, the Iceberg or Delta
   metadata, or a scan of the records for JSON and CSV. A JSON or CSV file that disagrees
   with the schema fails the load instead of being coerced.
-- **Full-text indexes.** If you leave `fts` out, hydrate reads a sample and picks the text
-  columns that get a BM25 index.
+- **Full-text indexes.** If you leave `fts` out, every text column gets a BM25 index. Set
+  `"no_fts": true` to build none.
 - **Embeddings.** If you leave `embed` out, hydrate picks the text to embed and adds a
   vector column for semantic and hybrid search. Set `"no_embed": true` to skip it.
 - **Chunks.** `chunk` splits a long text column into one row per passage.
@@ -65,8 +84,12 @@ curl -sS -X POST https://api.platform.infino.ws/v1/hydrate/<database> \
 ```
 
 ```json
-{ "job": "hydrate/<customer>/<database>/logs", "state": "pending" }
+{ "job": "hydrate/<customer>/<database>/logs", "state": "admitting" }
 ```
+
+The answer is a `202`. A new load starts in `admitting` while its source is still being
+read to check it. It then becomes `pending`, or `failed` with the reason. Only `source`
+is required, and a field the request schema does not have is refused with `400`.
 
 The key needs the write capability. To choose the roles yourself instead of letting
 hydrate pick them, name them:
@@ -78,6 +101,19 @@ hydrate pick them, name them:
 
 `columns` limits which source columns are loaded.
 
+- **Check first:** add `"dry_run": true` to make every check a load is accepted by and
+  stop there. Nothing is loaded, written or counted. The answer is `200` with
+  `"admissible": true` when the load would be accepted, and the refusal it would get
+  otherwise.
+- **A table that is already loaded:** a table that has a load on record is refused with
+  `409` unless the request says `"resume": true`, `"if_exists": "append"` or
+  `"if_exists": "replace"`. `if_exists` is `refuse` when left out. `replace` drops the
+  table and loads it again, so the table is missing or partly loaded until the new load
+  finishes.
+- **No table named:** leave `table` out and one table is loaded per folder directly
+  under the source, each named for its folder. The answer is then a plan with a `plan`
+  id, which you follow with `?plan=<id>` in place of `?table=`.
+
 ## Follow, stop, and resume
 
 ```bash
@@ -86,15 +122,73 @@ curl -sS "https://api.platform.infino.ws/v1/hydrate/<database>?table=logs" \
 ```
 
 The reply shows the job's state, how far it has got, and the schema it settled on. The
-states are `pending`, `running`, `cancelling`, `stopped`, `succeeded`, `failed`, and
-`synced` for a table loaded with `sync`.
+states are `admitting`, `pending`, `running`, `cancelling`, `stopped`, `succeeded`,
+`failed`, and `synced` for a table loaded with `sync`.
 
-- **Stop:** a `DELETE` to the same URL stops the job at its next commit.
+```json
+{
+  "job": "hydrate/<customer>/<database>/logs",
+  "state": "running",
+  "request": {
+    "table": "logs",
+    "source": { "kind": "bucket", "bucket": "<your-bucket>", "prefix": "exports/logs/" }
+  },
+  "progress": { "rows_committed": 120000, "commits": 12, "bytes_read": 73400320 },
+  "schema": {
+    "fts": [ { "column": "message" } ],
+    "embed": { "column": "embedding", "source": ["message"] }
+  },
+  "usage": { "rows": 120000, "vectors": 120000, "logical_bytes": 251658240, "write_millitokens": 48000 },
+  "started_ms": 1796212800000,
+  "updated_ms": 1796213100000
+}
+```
+
+`request` is the request the load was started with, `progress` counts from the start of
+the load, and `usage` is what the load has been billed so far. `error` appears when
+there is something to say about why the load failed or stopped. Poll this URL until the
+load has ended. A load that has ended keeps answering until it is cleared.
+
+| State | Meaning |
+| --- | --- |
+| `admitting` | Accepted, and its source is still being read to check it. It becomes `pending`, or `failed` with the refusal the check found. |
+| `pending` | Waiting to start. |
+| `running` | Rows are being committed. |
+| `cancelling` | A cancel was asked for, and the load stops at its next commit. |
+| `stopped` | Stopped at a commit. It can be resumed. |
+| `succeeded` | Every row is in the table. |
+| `synced` | As `succeeded`, for a table loaded with `sync`, which is kept matching its source from then on. |
+| `failed` | Failed for good. What became of the table is the request's `on_failure`. |
+| `unknown` | A state this version of the service does not name. Treat it as ended. |
+
+`admitting`, `pending`, `running` and `cancelling` are live. The rest have ended.
+
+- **Stop:** a `DELETE` to the same URL stops the job at its next commit. See
+  [Cancel or clear](#cancel-or-clear).
 - **Resume:** send the same request again with `"resume": true`. The job continues from
   its last checkpoint instead of starting over.
-- **Failure:** by default, a job that fails for good drops the half-built table, so a
-  partial table is never served. Set `"on_failure": "keep"` to keep what was already
-  committed.
+- **Failure:** by default, a job that fails for good or is cancelled keeps the rows
+  already committed, and the load can be resumed. Set `"on_failure": "drop"` to drop the
+  table instead, so a half-built table is never served.
+
+### Cancel or clear
+
+The same `DELETE` does one of two things, by where the load stands:
+
+```bash
+curl -sS -X DELETE "https://api.platform.infino.ws/v1/hydrate/<database>?table=logs" \
+  -H "authorization: Bearer $INFINO_API_KEY"
+```
+
+A load that is still live is cancelled. The answer is a `202`:
+
+```json
+{ "job": "hydrate/<customer>/<database>/logs", "state": "cancelling" }
+```
+
+A load that has ended is cleared. The answer is a `200` with no body. Clearing removes
+the load's record, so the table can be loaded again. The table and its rows are not
+touched. For a table loaded with `sync`, clearing stops keeping it matching its source.
 
 While a job is writing a table, other appends and updates to that table are refused
 with `409`. The job is the table's only writer until it finishes.
@@ -115,6 +209,30 @@ To run a pass now:
 curl -sS -X POST https://api.platform.infino.ws/v1/hydrate/<database>/logs/sync \
   -H "authorization: Bearer $INFINO_API_KEY"
 ```
+
+There is no request body. When a pass was started the answer is a `202` that lists the
+files it applies, by what became of each since the table last loaded them:
+
+```json
+{
+  "job": "hydrate/<customer>/<database>/logs",
+  "state": "pending",
+  "new": [
+    { "key": "2026-12-01/part-0007.ndjson", "file_no": 42, "change": "new", "size": 1048576 }
+  ],
+  "rewritten": [],
+  "gone": []
+}
+```
+
+The pass runs like a load, and you follow it with the same status request. One pass
+applies a bounded number of files, and `deferred` counts the rest. When nothing changed
+the answer is a `200` and nothing is started. Add `?dry_run=true` to list the files a
+pass would apply without applying them.
+
+The table must have been loaded with `sync`: a pass on any other table is refused with
+`409`, as is one sent while the table's load or another pass is still running. `sync`
+cannot be combined with `"if_exists": "append"` or with a `prefix` source.
 
 A sync pass keeps the text indexes and embeddings the table was built with. A column
 that only appears in later files is stored as a plain column. It is not indexed or
