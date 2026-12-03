@@ -172,6 +172,24 @@ and the `409` on writes. The statuses that apply to every endpoint (`402`, `413`
 `429`, `504`, `529`) are described on this page rather than repeated per endpoint.
 </Note>
 
+## Preview routes
+
+The routes in the **Agent** and **Hydrate** groups of the
+[REST API reference](/api-reference) are in preview. They are published and you can use
+them, but their request and response shapes may change between releases. They are
+REST routes, so the statuses below are the HTTP status of the response.
+
+| Status | Routes | Meaning | What to do |
+|:------:|--------|---------|------------|
+| `403` | Agent group | The agent APIs are not enabled for this account, or the API key lacks read access to this database | Contact [support@infino.ai](mailto:support@infino.ai) to have the agent APIs enabled, or use a key with read access. |
+| `404` | Join keys, graph expand, table card | A named table has no card yet: it has not been described since it was created, or does not exist | Wait for the card. See [When cards are built](/cloud/context-layer#when-cards-are-built). |
+| `409` | Start a load | The table already has a load on record and the request does not say `resume`, `if_exists: append` or `if_exists: replace`, or that load is still running | Follow the load that is there, or clear it. See [Hydrate](/cloud/hydrate#cancel-or-clear). |
+| `409` | Run a sync pass | The table was not loaded with `sync`, or its load or another pass is still running | Wait for the running load or pass to end. |
+| `412` | Start, cancel or sync a load | The load's record changed while the request was being applied. Nothing was lost | Send the same request again. |
+| `429` | Sub-agent | As many sub-agent calls as the database serves at once are in progress | Transient: retry after the `Retry-After` interval when one is given, else shortly. |
+| `502` | Table card with a `question`, join keys, sub-agent | The service could not read the answer computed for the request | Transient: retry. |
+| `503` | Sub-agent | No table of the database has been described yet, or the database is still activating | Transient: retry after the `Retry-After` interval. |
+
 ## See also
 
 - [Quickstart](/cloud/quickstart) — connect to Infino Cloud and run your first search.
