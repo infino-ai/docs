@@ -55,15 +55,18 @@ credentials are needed, since the platform owns the storage.
 | `INFINO_MCP_EMBED_API_KEY` | No | — | API key for the `INFINO_MCP_EMBED_BASE_URL` endpoint. |
 | `INFINO_MCP_VALIDATE` | No | — | Set to `1`, `true` or `yes` to probe storage at startup. |
 | `INFINO_MCP_READ_ONLY` | No | off | Set to `1`, `true`, `yes` or `on` and the server offers nothing that changes data, on any connection: the write tools are not listed and `infino_sql` runs reads only. See [Serve one user or one dataset](#serve-one-user-or-one-dataset). |
-| `INFINO_MCP_SCOPE` | No | `account` | How much the server reaches. `account`: the connected database, and any other the API key may see when a call names it in `database`. `database`: the connected database only. `table`: the one table named in `INFINO_MCP_TABLE`, which it requires. `account` and `database` only matter on an Infino Cloud account with the [agent tools](#context-layer-tools-optional) on; `table` also holds a local path or bucket to its table. |
-| `INFINO_MCP_TABLE` | No | none | The one table of the connected database the server is for. Works on an Infino Cloud account with the agent tools on, and on a local path or bucket. The table becomes the default when a call names none, and the tool descriptions are written from its columns. Ignored on any other connection. |
+| `INFINO_MCP_SCOPE` | No | `account` | How much the server reaches. `account`: the connected database, and any other the API key may see when a call names it in `database`. `database`: the connected database only. `table`: the one table named in `INFINO_MCP_TABLE`, which it requires. `account` and `database` only matter on an Infino Cloud account with the [agent tools](#context-layer-tools-optional) on; `table` holds every connection a fixed table works on to its table. |
+| `INFINO_MCP_TABLE` | No | none | The one table of the connected database the server is for. Works on Infino Cloud, with or without the agent tools, and on a local path or bucket. The table becomes the default when a call names none, and the tool descriptions are written from its columns. |
+| `INFINO_MCP_TEXT_COLUMN` | No | none | With `INFINO_MCP_TABLE`: the column of the fixed table that a search, count or match reads when a call names no `column`, in place of the one the server would pick. It must be a full-text indexed column of that table. |
 | `INFINO_MCP_ASK` | No | off | Set to `1`, `true` or `yes` to offer `infino_ask` on an Infino Cloud account with the agent tools on. Each ask runs a model loop billed to the account. |
 | `INFINO_MCP_WEB_FETCH` | No | off | Set to `1`, `true` or `yes` to offer `infino_web_fetch` on an Infino Cloud account with the agent tools on. |
 | `INFINO_MCP_API_TOOLS` | No | off | Set to `1`, `true`, `yes` or `on` to offer `infino_table_card` and `infino_validate` on an Infino Cloud account with the agent tools on, for a caller that drives its own retrieval. `infino_sql` then returns its rows without a check. |
 
 A value the server does not recognize for `INFINO_MCP_READ_ONLY`, `INFINO_MCP_SCOPE` or
 `INFINO_MCP_API_TOOLS` stops it at startup with the reason on stderr, so a typo cannot
-leave it serving more than you meant.
+leave it serving more than you meant. So does `INFINO_MCP_TEXT_COLUMN` when it names a
+column the fixed table does not have or does not index for full text, or when it is set
+without `INFINO_MCP_TABLE`.
 
 <Note>
 The full reference for every variable is in the
@@ -208,6 +211,12 @@ A keyword, hybrid, token-match or count call that names no `column` reads the ta
 main full-text indexed column. A table that indexes no text column is refused with a
 pointer to `infino_sql` rather than searched on a guess.
 
+`infino_hybrid_search` on a table with no vector column ranks by keywords alone rather
+than failing. The result says so: it carries `ranking: "keyword"` and a `note` that the
+table has no vector column. A call that names a `vectorColumn` the table does not have
+still fails, and so does `infino_semantic_search` on such a table, with a message that
+points at the keyword and hybrid searches.
+
 <Note>
 Semantic and hybrid search embed queries **locally** in the server (no embedding API key
 by default), so `INFINO_MCP_EMBED_MODEL` must match the model that produced the table's
@@ -223,13 +232,14 @@ Every tool above works on any table, local or hosted, with nothing built first. 
 Infino Cloud, an account that has the [auto context layer](/cloud/context-layer) turned
 on also gets the tools below. The server and its README call this having the agent tools
 on. On an account without it, and on a local path or bucket, they are not offered at
-all, with one exception: `infino_find` and `infino_read` are also offered on a local
-path or bucket set to a [fixed table](#serve-one-user-or-one-dataset).
+all, with one exception: `infino_find` and `infino_read` are also offered on any
+connection set to a [fixed table](#serve-one-user-or-one-dataset), whether that is an
+Infino Cloud account without the layer or a local path or bucket.
 
 | Tool | Needs | What it does |
 | --- | --- | --- |
-| `infino_find` | Agent tools | Every row whose main full-text column holds every word of the query, like grep over a table: complete and unranked, with the table-wide `total`. Up to 500 rows a call. Takes `queries` too. |
-| `infino_read` | Agent tools | Whole documents from a table that holds them as rows sharing a `path` column, returned as numbered lines. `from` and `to` cut to a line range. |
+| `infino_find` | Agent tools, or a fixed table | Every row holding every word of the query in one of the table's full-text columns, like grep over a table: complete and unranked, with the table-wide `total`. For a table with several full-text columns, `columns` names them all and each match says which held the words (`matched_in`). A table on Infino Cloud with no card yet is matched in its main text column alone. Up to 500 rows a call. Takes `queries` too. |
+| `infino_read` | Agent tools, or a fixed table | Whole documents from a table that holds them as rows sharing a `path` column, returned as numbered lines. `from` and `to` cut to a line range. With a fixed table it is listed only where a table in reach holds documents. |
 | `infino_describe_columns` | Agent tools | A table's columns from the [card](/cloud/context-layer) Infino Cloud computed for it: type, index role, distinct count, range and most frequent values. Takes a column name or a `*` pattern. |
 | `infino_join_keys` | Agent tools | The keys two to eight tables join on, found on their values, each with the `ON` clause to paste into `infino_sql`. |
 | `infino_list_databases` | Agent tools | The databases the API key may see, with their tables. `infino_list_tables` stays the listing of the connected database. |
@@ -293,6 +303,10 @@ team's table, can narrow it with three settings:
 - `INFINO_MCP_SCOPE=table` holds the session to that table: a call or a statement that
   names another table is refused.
 
+If the table indexes more than one column for full text, add
+`INFINO_MCP_TEXT_COLUMN=<column>` to name the one a search reads when a call names no
+`column`. It does not narrow `infino_find`, which still matches in every full-text column.
+
 ```jsonc
 {
   "command": "npx",
@@ -306,10 +320,15 @@ team's table, can narrow it with three settings:
 }
 ```
 
-The same three settings work on an Infino Cloud account with the agent tools on, with the
-`https://` endpoint and an API key. On a local path or bucket:
+The same settings work on Infino Cloud, with the `https://` endpoint and an API key. An
+account does not need the context layer for this: the table is the default, the
+descriptions are written from its columns, the `table` scope holds, and `infino_find` is offered, with `infino_read` where a table in
+reach holds documents. Nothing that needs the layer is.
 
-- `infino_find` and `infino_read` are offered over the fixed table.
+On a local path or bucket:
+
+- `infino_find` is offered over the fixed table, and `infino_read` where a table in reach
+  holds documents.
 - Rows another process writes while the server runs are seen. On a local folder the next
   call reads them; on a bucket it can take up to 2 seconds.
 - If the table has no vector column and the catalog holds a `<table>_vectors` table with
