@@ -238,6 +238,62 @@ A sync pass keeps the text indexes and embeddings the table was built with. A co
 that only appears in later files is stored as a plain column. It is not indexed or
 embedded until the table is loaded again.
 
+## From the SDKs
+
+The SDKs call the same routes, from release 0.13.4. `db` is a connection to your
+database, opened as in the [Cloud quickstart](/cloud/quickstart). These methods are
+experimental: like the routes, their signatures may change between releases.
+
+<CodeGroup>
+
+```python Python icon="python"
+# Start a load. The request is the same JSON the route takes.
+job = db.load({
+    "table": "logs",
+    "source": {"kind": "bucket", "bucket": "<your-bucket>", "prefix": "exports/logs/"},
+})
+
+# Follow it, then bring a table loaded with `sync` back in line with its source.
+status = db.load_status("logs")
+changes = db.sync("logs", dry_run=True)
+
+# Cancel a running load, or clear one that has ended (returns None).
+db.cancel_load("logs")
+```
+
+```typescript Node.js icon="node-js"
+// Start a load. The request is the same JSON the route takes.
+const job = db.load({
+  table: "logs",
+  source: { kind: "bucket", bucket: "<your-bucket>", prefix: "exports/logs/" },
+});
+
+// Follow it, then bring a table loaded with `sync` back in line with its source.
+const status = db.loadStatus("logs");
+const changes = db.sync("logs", true); // true: a dry run, nothing is applied
+
+// Cancel a running load, or clear one that has ended (returns null).
+db.cancelLoad("logs");
+```
+
+```rust Rust icon="rust"
+use infino::hosted::{LoadRequest, LoadSource};
+
+// Start a load.
+let mut request = LoadRequest::new(LoadSource::bucket("<your-bucket>", "exports/logs/"));
+request.table = Some("logs".into());
+let job = db.load(&request)?;
+
+// Follow it, then bring a table loaded with `sync` back in line with its source.
+let status = db.load_status("logs")?;
+let changes = db.sync("logs", true)?; // true: a dry run, nothing is applied
+
+// Cancel a running load, or clear one that has ended (returns None).
+db.cancel_load("logs")?;
+```
+
+</CodeGroup>
+
 ## Next
 
 - [Auto context layer](/cloud/context-layer): the table cards and join keys built for
