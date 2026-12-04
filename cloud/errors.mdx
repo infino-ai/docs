@@ -163,7 +163,7 @@ each surfaces through the SDK.
 | `410` | The database is being deleted | `RuntimeError` | `Error` | Use a different database. |
 | `413` | Request body over the 512 MiB cap (an `append` / `update` batch too large), or a query that needs more memory than it is allowed | `RuntimeError` | `Error` | Permanent for that request: split the batch, or narrow the query. See [Limits](/cloud/limits). |
 | `422` | Valid SQL that the engine does not support | `RuntimeError` | `Error` | Rewrite the query. |
-| `504` | The query ran past the time limit. Through the SDK you will usually see a timeout error first, because the SDK stops waiting after 300 seconds | `RuntimeError` | `Error` | Narrow the query. See [Limits](/cloud/limits). |
+| `504` | The query ran past the time limit. Through the SDK you will usually see a timeout error first, because the SDK stops waiting after 300 seconds | `UnavailableError` | `Error` | Narrow the query. See [Limits](/cloud/limits). |
 
 <Note>
 The [REST API Reference](/api-reference) is generated from the service's spec.
