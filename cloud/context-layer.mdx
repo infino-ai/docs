@@ -388,3 +388,104 @@ The join key, graph expand and single-table card routes answer `404` for a table
 has no card yet (see [When cards are built](#when-cards-are-built)). The sub-agent
 answers `503` while no table of the database has been described yet. Retry it after the
 `Retry-After` interval.
+
+## Using it from the SDKs
+
+The SDKs call the same routes, from release 0.13.4. `db` is a connection to your
+database, opened as in the [Cloud quickstart](/cloud/quickstart). These methods are
+experimental: like the routes, their signatures may change between releases. They work
+on an Infino Cloud connection only.
+
+<CodeGroup>
+
+```python Python icon="python"
+# A table's card, and the join keys among two to eight tables.
+card = db.table_card("issues")
+joins = db.join_keys(["issues", "comments"])
+
+# Every line of a full-text indexed column that holds a literal.
+found = db.find(
+    "code", "content", "retry_budget",
+    projection=["path", "start_line"], group_by="path", limit=2,
+)
+
+# Did these rows answer this question?
+statement = "SELECT path FROM code WHERE content ILIKE '%write_pointer%'"
+checked = db.validate(
+    "code", "content", statement, [{"path": "README.md"}],
+    "Where is `write_pointer` called?",
+)
+
+# The retrieval sub-agent. Each call runs a model loop billed to the account.
+answer = db.sub_agent(
+    "Which services logged a timeout calling `billing-api` last week?",
+    table="logs", projection=["service", "ts"], k=2,
+)
+```
+
+```typescript Node.js icon="node-js"
+// A table's card, and the join keys among two to eight tables.
+const card = db.tableCard("issues");
+const joins = db.joinKeys(["issues", "comments"]);
+
+// Every line of a full-text indexed column that holds a literal.
+const found = db.find("code", "content", "retry_budget", {
+  projection: ["path", "start_line"],
+  group_by: "path",
+  limit: 2,
+});
+
+// Did these rows answer this question?
+const statement = "SELECT path FROM code WHERE content ILIKE '%write_pointer%'";
+const checked = db.validate(
+  "code", "content", statement, [{ path: "README.md" }],
+  "Where is `write_pointer` called?",
+);
+
+// The retrieval sub-agent. Each call runs a model loop billed to the account.
+const answer = db.subAgent(
+  "Which services logged a timeout calling `billing-api` last week?",
+  { table: "logs", projection: ["service", "ts"], k: 2 },
+);
+```
+
+```rust Rust icon="rust"
+use infino::hosted::{FindOptions, SubAgentOptions, TableCardOptions};
+
+// A table's card, and the join keys among two to eight tables.
+let card = db.table_card("issues", &TableCardOptions::new())?;
+let joins = db.join_keys(&["issues", "comments"])?;
+
+// Every line of a full-text indexed column that holds a literal.
+let mut options = FindOptions::new();
+options.projection = Some(vec!["path".into(), "start_line".into()]);
+options.group_by = Some("path".into());
+options.limit = Some(2);
+let found = db.find("code", "content", "retry_budget", &options)?;
+
+// Did these rows answer this question? Rows are `serde_json` values.
+let statement = "SELECT path FROM code WHERE content ILIKE '%write_pointer%'";
+let checked = db.validate(
+    "code", "content", statement,
+    &[serde_json::json!({ "path": "README.md" })],
+    Some("Where is `write_pointer` called?"),
+)?;
+
+// The retrieval sub-agent. Each call runs a model loop billed to the account.
+let mut options = SubAgentOptions::new();
+options.table = Some("logs".into());
+options.projection = Some(vec!["service".into(), "ts".into()]);
+options.k = Some(2);
+let answer = db.sub_agent(
+    "Which services logged a timeout calling `billing-api` last week?",
+    &options,
+)?;
+```
+
+</CodeGroup>
+
+Python and Node.js return each answer as the JSON object shown for its route above. Rust
+returns a typed value from `infino::hosted`. `graph_expand` and `graph_facts` (Node.js:
+`graphExpand`, `graphFacts`) call the graph routes the same way. A table with no card
+yet raises `KeyError` in Python, throws an error with `status: 404` in Node.js, and
+returns an error in Rust.

@@ -176,6 +176,30 @@
     {
       "page": "troubleshooting.mdx",
       "mode": "typecheck-python"
+    },
+    {
+      "page": "cloud/context-layer.mdx",
+      "mode": "typecheck-fragments"
+    },
+    {
+      "page": "cloud/context-layer.mdx",
+      "mode": "typecheck-python"
+    },
+    {
+      "page": "cloud/context-layer.mdx",
+      "mode": "typecheck-rust"
+    },
+    {
+      "page": "cloud/hydrate.mdx",
+      "mode": "typecheck-fragments"
+    },
+    {
+      "page": "cloud/hydrate.mdx",
+      "mode": "typecheck-python"
+    },
+    {
+      "page": "cloud/hydrate.mdx",
+      "mode": "typecheck-rust"
     }
   ],
   "pythonPrelude": "prelude.py",
