@@ -106,10 +106,45 @@ The API key is sent as an HTTP `Authorization: Bearer <key>` header on every req
 Authorization: Bearer inf_…
 ```
 
-**`https://` is required for any remote host** so the key is never sent in the clear.
-Plain `http://` is accepted only for `localhost` / `127.0.0.1` (loopback), for local
+**`https://` is required for a remote host by default** so the key is never sent in the
+clear. Plain `http://` is accepted for loopback (`localhost`, `127.x`, `[::1]`), for local
 development against a service you run yourself. A remote `http://` URL is rejected at
-`connect`, so a bearer token never travels over an unencrypted connection.
+`connect` unless you opt in.
+
+### Plain `http://` on a private network
+
+If the service runs on a network you trust and has no TLS in front of it (a docker or
+Kubernetes service name, a private IP inside your VPC), turn on the allow-http option:
+
+<CodeGroup>
+
+```python Python icon="python"
+import infino
+
+db = infino.connect("http://search.internal:8080/my-app", api_key="inf_…", allow_http=True)
+```
+
+```typescript Node.js icon="node-js"
+import { connect } from "@infino-ai/infino";
+
+const db = connect("http://search.internal:8080/my-app", { apiKey: "inf_…", allowHttp: true });
+```
+
+```rust Rust icon="rust"
+use infino::{connect_with, ConnectOptions};
+
+let db = connect_with(
+    "http://search.internal:8080/my-app",
+    ConnectOptions::new().with_api_key("inf_…").with_allow_http(true),
+)?;
+```
+
+</CodeGroup>
+
+<Warning>
+With allow-http on, the API key and your data travel unencrypted. Anyone who can see the
+traffic can read them and reuse the key. Use it only on a network you trust.
+</Warning>
 
 ## Rotating a key
 
