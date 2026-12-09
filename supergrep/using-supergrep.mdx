@@ -4,9 +4,25 @@ icon: "wand-magic-sparkles"
 description: Ask SuperGrep to review or fix a pull request, read its readiness score and review threads, and understand the per-account run limits.
 ---
 
-Once SuperGrep is connected to a repository, you drive it from the pull request itself — by
-requesting a review or by commenting a command. This page covers the two commands you'll use
-most, how to read what SuperGrep posts back, and the limits on how many reviews run.
+Once SuperGrep is connected to a repository, you drive it from the pull request itself. This page
+covers how to start a run, the commands you can use, what SuperGrep posts back, and the limits on
+how many reviews run.
+
+## Starting a run
+
+SuperGrep posts a greeting comment on every pull request it can see. **Nothing runs until you ask
+it to** — the comment just gives you the quickest way to start, with **tick-to-start checkboxes**:
+
+- **Review** — review the PR and post findings
+- **Autofix** — review, then fix what it can and push the fixes
+- **Add OpenTelemetry to this PR** — instrument the code changed in this PR
+- **Add OpenTelemetry to the whole repo** — instrument the whole repository
+
+Tick a box and the matching run starts. You can also start a run two other ways:
+
+- **Comment a command** (below).
+- **Request a review from the SuperGrep team** — add it as a reviewer on the PR. (GitHub doesn't
+  list Apps as reviewers, so requesting the team is how you ask the App.) This runs a review.
 
 ## Commands
 
@@ -16,14 +32,14 @@ Comment one of these on a pull request:
 | --- | --- |
 | `/review` | Reviews the PR once and posts its findings. **Pushes nothing** — it only comments. |
 | `/autofix` | Reviews the PR, **fixes** what it can, and pushes the fixes to the PR's branch as commits. |
-
-Requesting a review from the **SuperGrep** team (adding it as a reviewer) does the same thing as
-`/review`.
+| `/otel` | Adds OpenTelemetry instrumentation to the code changed in the PR. |
+| `/otel_all` | Adds OpenTelemetry instrumentation across the whole repository. |
+| `/context gs://<bucket>` | Loads an extra source — a storage bucket — into SuperGrep's searchable index, so reviews can draw on more than the diff. |
 
 <Note>
-Both commands need **write access** to the repository — SuperGrep ignores a command from someone
-who doesn't have it. Fixing is opt-in by design: a review never changes your code unless you ask
-for `/autofix`, because fixes push commits to the branch.
+Commands need **write access** to the repository — SuperGrep ignores one from someone who doesn't
+have it. Fixing is opt-in by design: a review never changes your code unless you ask for
+`/autofix` or one of the OpenTelemetry actions, because those push commits to the branch.
 </Note>
 
 ### How `/autofix` works
@@ -37,6 +53,31 @@ If your PR has CI, SuperGrep waits for the checks on the commit it pushed, and i
 changed broke a check, it tries to fix that too — your CI's result, not the fixer's say-so, is
 what counts. Findings the fixer **shouldn't** touch on its own — anything that needs a human
 decision — are left for you on their thread, with the reason.
+
+## Adding OpenTelemetry
+
+Beyond reviewing and fixing, SuperGrep can add **OpenTelemetry** instrumentation to your code —
+handy for getting traces and metrics into a service that doesn't have them yet.
+
+- **`/otel`** (or the *Add OpenTelemetry to this PR* checkbox) instruments the code changed in the
+  pull request.
+- **`/otel_all`** (or the *…to the whole repo* checkbox) instruments the whole repository.
+
+Like `/autofix`, these push commits to the PR's branch, so the changes arrive as a diff for you to
+review.
+
+## Giving SuperGrep more context
+
+SuperGrep keeps a **searchable index** of your repository and searches it for context while it
+reviews. To add more than the repository itself, comment **`/context gs://<bucket>`** to load a
+storage bucket into that index — useful for design docs, specs, or related code you want reviews
+to be aware of.
+
+## SuperGrep as a reviewer
+
+SuperGrep reviews like a teammate, not a gate. When a person is added as a reviewer on a PR,
+SuperGrep reviews with their standards in mind — **learning each reviewer's bar and wording from
+their past reviews** — so they only need to step in when SuperGrep flags something for them.
 
 ## Review threads
 

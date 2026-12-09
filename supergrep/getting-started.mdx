@@ -65,16 +65,19 @@ can add a key or start a trial. Once connected, request the review again.
 
 <Step title="Request your first review">
 
-On any PR in a watched repository, ask SuperGrep for a review in one of two ways:
+SuperGrep posts a greeting comment on every PR in a watched repository, with **tick-to-start
+checkboxes** — nothing runs until you tick one. On any PR, you can:
 
-- **Request it as a reviewer** — add the **SuperGrep** team to the PR's reviewers. (GitHub
-  doesn't list Apps as reviewers, so requesting the team is how you ask the App.)
+- **Tick the *Review* box** on SuperGrep's comment — the quickest way to start.
 - **Comment `/review`** on the PR.
+- **Request it as a reviewer** — add the **SuperGrep** team to the PR's reviewers. (GitHub doesn't
+  list Apps as reviewers, so requesting the team is how you ask the App.)
 
 SuperGrep checks that you have **write access** to the repository, then starts. It reads the
 diff, searches the rest of the codebase for anything relevant, and posts its findings as review
 threads with a **readiness score** at the top. This first review doesn't change any code — when
-you want it to fix what it found, comment `/autofix`.
+you want it to fix what it found, tick **Autofix** or comment `/autofix`. SuperGrep can also add
+OpenTelemetry to your code; see [Using SuperGrep](/supergrep/using-supergrep).
 
 </Step>
 
