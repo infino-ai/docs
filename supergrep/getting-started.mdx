@@ -1,0 +1,93 @@
+---
+title: "Get started with SuperGrep"
+icon: "robot"
+description: Install the SuperGrep GitHub App, connect it to an Infino account, and get your first automated code review on a pull request.
+---
+
+SuperGrep is a GitHub App that reviews your pull requests. When a PR is opened — and on
+every push after that — SuperGrep reads the diff, searches the rest of your codebase for
+context, and posts what it finds as review comments, ending with a readiness score. Ask it to
+go further and it fixes what it found and pushes the fixes to the branch.
+
+Two agents do the work: one reviews, one fixes. Both search your code with SuperGrep's
+retrieval and remember every past review and fix, so later reviews build on earlier ones
+instead of starting cold.
+
+<Steps>
+
+<Step title="Install the GitHub App">
+
+Install **SuperGrep** from the GitHub Marketplace and choose the repositories it should watch.
+You can pick every repository in an account or just a few, and change the selection later from
+the App's settings on GitHub.
+
+<Note>
+You need to be an **owner or admin** of the account (organization or personal) you install
+into — the same permission GitHub requires to install any App. The setup step below confirms
+this before it saves anything.
+</Note>
+
+</Step>
+
+<Step title="Connect an Infino account">
+
+SuperGrep keeps each repository's code index — and everything its reviews remember — in an
+**Infino account**. Right after you install, open the **setup page** (GitHub sends you there,
+and you can reopen it any time from the App's settings). Sign in with GitHub, then choose how
+to connect:
+
+<CardGroup cols={2}>
+  <Card title="Use your own Infino account" icon="key">
+    Already have Infino? Paste an API key for the account you want SuperGrep to use. The account
+    needs **agent APIs** switched on — SuperGrep's reviews use them. The key is checked when you
+    save it, and if agent APIs aren't on yet, the page tells you.
+  </Card>
+  <Card title="Start a free trial" icon="gift">
+    No account yet? Choose **Create a free trial account & key**. SuperGrep creates an Infino
+    account for you with **$10 of free credit** — enough for roughly 30 reviews or a few
+    auto-fixes — and connects it, nothing else to set up. See [Pricing](/supergrep/pricing) for
+    details.
+  </Card>
+</CardGroup>
+
+Either way, the key is stored securely for that installation and never shown again. Come back to
+the setup page any time to **replace** the key (switch accounts or rotate a key) or **remove**
+it. If you start on a trial and later want your own account, just paste a key on the setup page
+to switch.
+
+<Accordion title="What if I request a review before connecting an account?">
+SuperGrep still sees the request, but it can't review until an account is connected. It leaves a
+comment on the PR (at most once a day) with a link back to the setup page so you — or an admin —
+can add a key or start a trial. Once connected, request the review again.
+</Accordion>
+
+</Step>
+
+<Step title="Request your first review">
+
+On any PR in a watched repository, ask SuperGrep for a review in one of two ways:
+
+- **Request it as a reviewer** — add the **SuperGrep** team to the PR's reviewers. (GitHub
+  doesn't list Apps as reviewers, so requesting the team is how you ask the App.)
+- **Comment `/review`** on the PR.
+
+SuperGrep checks that you have **write access** to the repository, then starts. It reads the
+diff, searches the rest of the codebase for anything relevant, and posts its findings as review
+threads with a **readiness score** at the top. This first review doesn't change any code — when
+you want it to fix what it found, comment `/autofix`.
+
+</Step>
+
+</Steps>
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Using SuperGrep" icon="wand-magic-sparkles" href="/supergrep/using-supergrep">
+    `/review` vs `/autofix`, what the readiness score and review threads mean, and the run
+    limits.
+  </Card>
+  <Card title="Pricing" icon="tag" href="/supergrep/pricing">
+    What the free trial includes, and how pay-as-you-go usage is billed.
+  </Card>
+</CardGroup>
