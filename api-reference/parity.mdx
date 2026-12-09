@@ -39,8 +39,10 @@ outside it:
   [Quickstart](/cloud/quickstart).
 - **Per-search `k1` / `b` on BM25 are not applied.** A hosted search scores with the
   values declared on the column.
-- **Concurrent writes.** Locally, appends to a table run concurrently and a losing
-  write raises `ConflictError`. On Infino Cloud a table takes one write at a time, and a
+- **Concurrent writes.** Locally, appends, updates and deletes to a table run
+  concurrently; a write that loses a commit race retries, and raises `ConflictError`
+  only if the table stops making progress or another process renamed, dropped or
+  retyped a column it writes. On Infino Cloud a table takes one write at a time, and a
   contended write comes back as a `409` that the SDK reports like "already exists". See
   [Errors & retries](/cloud/errors).
 - **Requests can fail transiently.** A cold start, a rate limit or load shedding returns

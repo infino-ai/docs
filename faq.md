@@ -55,15 +55,19 @@ against search engines, vector databases, lakehouse tables, and warehouses, see
 
 ## How do concurrent writes work?
 
-**Appends to a table can run concurrently and publish one at a time; an update,
-delete or schema change takes the table exclusively.** Each write is
+**Appends, updates and deletes to a table run side by side, from any number of
+threads and processes, and publish one at a time.** An append that adds a column
+runs beside the others too; only a schema change that renames, drops or retypes a
+column takes the table exclusively, waiting for the writes in flight. Each write is
 staged and made durable by a single atomic commit. Nothing is
 persisted until the commit succeeds, and a reader sees either the pre-commit or
 the post-commit state, never a partial one. Across processes the commit is
 guarded: the pointer to the current manifest is swapped only if it hasn't moved,
 so a writer working from a stale manifest can't overwrite another's commit. A
-conflicting publish refreshes from the current manifest and retries with
-backoff, up to a bounded number of attempts before surfacing a contention error.
+publish that loses the race re-stacks its superfiles on the winner's manifest,
+without rebuilding them, and retries with backoff. Losing to a writer that
+published costs no retry budget, so a write fails with a contention error only
+when the table stops making progress.
 See [Write](https://github.com/infino-ai/infino/blob/main/docs/architecture/supertable.md#write),
 [Commit pipeline](https://github.com/infino-ai/infino/blob/main/docs/architecture/supertable.md#commit-pipeline), and
 [Concurrency](https://github.com/infino-ai/infino/blob/main/docs/architecture/supertable.md#concurrency).
@@ -86,7 +90,7 @@ Through storage, not a coordinator. For a persistent table the backend holds the
 superfiles, the manifest, and a **pointer to the current manifest**. A commit
 writes the new superfiles and manifest first, then swings the pointer in one
 atomic step, so any reader resolving the pointer lands on a complete manifest.
-Concurrent writers from different processes are serialized by that guarded
+Concurrent writers from different processes are ordered by that guarded
 pointer update (see concurrent writes above), so multiple processes or hosts can
 read and write the same table on shared object storage with no separate service.
 Verified by
