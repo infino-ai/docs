@@ -12,6 +12,8 @@ publish = false
 [dependencies]
 infino = { version = "*", features = ["remote"] }
 datafusion-expr = "54"
+# The hosted agent methods take and return JSON values.
+serde_json = "1"
 
 [[bin]]
 name = "docs-rust-check"

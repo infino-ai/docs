@@ -4,6 +4,8 @@ icon: "layer-group"
 description: Infino Cloud builds a card for every table (column statistics, value ranges, most frequent values, sample rows) and finds the keys tables join on from their values, so an agent can write correct SQL without exploring the data first.
 ---
 
+import PreviewRoutes from "/snippets/preview-routes.mdx";
+
 An agent that is handed a database knows only table and column names. Before it can
 write a correct query, it has to find out what the columns hold, which values a filter
 should use, and which columns join two tables. Without help, it does that one query at
@@ -16,6 +18,8 @@ them to agents. You configure nothing per table.
 The auto context layer is turned on per account. Contact
 [support@infino.ai](mailto:support@infino.ai) to turn it on.
 </Note>
+
+<PreviewRoutes />
 
 ## Table cards
 
@@ -81,3 +85,407 @@ two tools to its usual ones: `infino_describe_columns` reads a table's card, and
 `infino_join_keys` returns the keys among tables. The MCP server's search, SQL and write
 tools work the same with or without the layer. See
 [context layer tools](/integrations/mcp#context-layer-tools-optional).
+
+## Using it over REST
+
+The same facts are served over REST, by the routes in the **Agent** group of the
+[REST API reference](/api-reference). Every call takes the database in the path and an
+API key with read access to it. See [Authentication](/cloud/authentication).
+
+### Read a table card
+
+```bash
+curl -sS "https://api.platform.infino.ws/v1/table_card/<database>?table=issues" \
+  -H "authorization: Bearer $INFINO_API_KEY"
+```
+
+```json
+{
+  "card": {
+    "table": "issues",
+    "rows": 1250,
+    "schema": [
+      { "name": "id", "type": "Int64", "index": "scalar", "count": 1250, "min": "1", "max": "1250", "distinct": 1250 },
+      { "name": "status", "type": "Utf8", "index": "scalar", "count": 1250, "distinct": 3, "top_values": ["open", "closed", "triaged"] },
+      { "name": "title", "type": "Utf8", "index": "fts", "count": 1250, "max_chars": 140 }
+    ],
+    "text_column": "title",
+    "sample_rows": [ { "id": 1, "status": "open" } ]
+  },
+  "tier": "lean",
+  "built_ms": 1772445600000
+}
+```
+
+`tier` is `lean` when left out. `tier=enriched` reads the [richer tier](#table-cards).
+Any other name is refused. Other query parameters shape the answer:
+
+- `pattern` looks columns up by name. `*` matches any run of characters, and `matched`
+  says how many columns matched in all. `limit` caps the entries listed, 40 when omitted.
+- `question` lists the columns that question needs first.
+- `tables` takes several comma-separated names in place of `table`, and returns their
+  cards rendered as one text in `cards`, for a caller to put in its own prompt. Tables
+  with no card are listed in `missing`.
+
+A ranking for a `question` may call a model, billed as inference. The
+`x-infino-inference-nanodollars` response header says what was billed, in billionths of
+a US dollar, and is 0 when no model ran.
+
+### Find join keys
+
+```bash
+curl -sS -X POST https://api.platform.infino.ws/v1/join_keys/<database> \
+  -H "authorization: Bearer $INFINO_API_KEY" \
+  -H 'content-type: application/json' \
+  -d '{ "tables": ["logs", "issues"] }'
+```
+
+```json
+{
+  "joins": [
+    {
+      "from_table": "logs",
+      "from_column": "instance_id",
+      "to_table": "issues",
+      "to_column": "instance_id",
+      "predicate": "logs.instance_id = issues.instance_id",
+      "inclusion": 0.98,
+      "coverage": 0.41,
+      "verified": true
+    }
+  ],
+  "pairs": 1,
+  "counted": 1,
+  "model_tokens": 1840
+}
+```
+
+`tables` takes two to eight distinct names, each a table with a card. `predicate` is the
+`ON` clause to write. `pairs` is the pairs the tables make, `counted` is how many this
+call measured, and `model_tokens` is the tokens the model that proposes joins used,
+which is the count the call's inference was billed on. See [Join keys](#join-keys) for
+what `inclusion`, `coverage` and `verified` mean.
+
+### Find lines
+
+A search at line grain: every line of a full-text indexed column that holds a literal,
+with the columns that place it, counted over every match.
+
+```bash
+curl -sS -X POST https://api.platform.infino.ws/v1/find/<database> \
+  -H "authorization: Bearer $INFINO_API_KEY" \
+  -H 'content-type: application/json' \
+  -d '{
+        "table_name": "code",
+        "field_name": "content",
+        "literal": "retry_budget",
+        "projection": ["path", "start_line"],
+        "group_by": "path",
+        "limit": 2
+      }'
+```
+
+```json
+{
+  "total": 3,
+  "truncated": true,
+  "lines": [
+    {
+      "columns": { "path": "src/client.rs", "start_line": 40 },
+      "line_index": 3,
+      "line": "    let retry_budget = config.retry_budget;"
+    },
+    {
+      "columns": { "path": "src/client.rs", "start_line": 40 },
+      "line_index": 9,
+      "line": "    if attempts > retry_budget {"
+    }
+  ],
+  "groups_total": 2,
+  "groups": [
+    { "value": "src/client.rs", "lines": 2 },
+    { "value": "src/config.rs", "lines": 1 }
+  ]
+}
+```
+
+`literal` must hold at least one letter or digit and no newline, and it is found only
+where it starts and ends at word boundaries of the column's text. At most `limit` lines
+come back: 500 when omitted and never more, and 0 returns the counts alone. `total` and
+the group counts cover every match, whatever the limit. `ignore_case` matches regardless
+of letter case.
+
+### Validate a result
+
+For a caller that writes its own queries: did these rows answer this question? Send the
+statement, the rows it returned and the question.
+
+```bash
+curl -sS -X POST https://api.platform.infino.ws/v1/validate/<database> \
+  -H "authorization: Bearer $INFINO_API_KEY" \
+  -H 'content-type: application/json' \
+  -d '{
+        "table_name": "code",
+        "field_name": "content",
+        "statement": "SELECT path FROM code WHERE content ILIKE '\''%write_pointer%'\''",
+        "rows": [ { "path": "README.md" } ],
+        "question": "Where is `write_pointer` called?"
+      }'
+```
+
+```json
+{
+  "valid": false,
+  "reason": "the rows do not mention `write_pointer`, which the question names",
+  "check": "anchors",
+  "anchors": ["write_pointer"],
+  "rows": 1
+}
+```
+
+`check` names what decided the verdict:
+
+| `check` | Meaning |
+| --- | --- |
+| `no_rows` | The statement returned nothing. |
+| `aggregate` | An aggregate, valid when it returned a non-zero number. |
+| `anchors` | The rows were held to the question's terms. |
+| `unchecked` | Rows came back and the question named nothing to hold them to. |
+
+On a refusal, `absent` lists the question's terms that occur nowhere in the searched
+column, so no query over it will find them. Sent with empty `rows`, the call checks the
+question's terms against the index alone, before any query is run. `valid` means the
+result answers the question's terms, not that it is correct.
+
+### Ask the retrieval sub-agent
+
+The sub-agent takes a question in natural language. A model writes queries over the
+database's tables until one validates, and the rows of that query come back as facts,
+not as prose.
+
+```bash
+curl -sS -X POST https://api.platform.infino.ws/v1/sub_agent/<database> \
+  -H "authorization: Bearer $INFINO_API_KEY" \
+  -H 'content-type: application/json' \
+  -d '{
+        "question": "Which services logged a timeout calling `billing-api` last week?",
+        "table": "logs",
+        "projection": ["service", "ts"],
+        "k": 2
+      }'
+```
+
+```json
+{
+  "facts": [
+    {
+      "table": "logs",
+      "row": { "service": "checkout", "ts": "2026-03-02T10:14:07Z", "message": "timeout calling billing-api after 30s" }
+    },
+    {
+      "table": "logs",
+      "row": { "service": "invoicing", "ts": "2026-03-03T08:41:55Z", "message": "billing-api: request timeout" }
+    }
+  ],
+  "coverage": { "rows_total": 37, "rows_returned": 2, "truncated": true },
+  "statement": "SELECT service, ts, message FROM bm25_search('logs', 'message', 'timeout billing-api', 20)",
+  "terminate": "answered",
+  "turns": 2,
+  "retries": 0,
+  "inference_tokens": 4210
+}
+```
+
+- **Each call runs a model, and its inference is billed to the account.**
+  `inference_tokens` is the tokens the sub-agent's model calls consumed, prompt and
+  completion together, and is the count the call's inference was billed on. The
+  `x-infino-inference-nanodollars` response header says what was billed, in billionths of
+  a US dollar. `max_turns` and `max_wall_secs` ask for fewer turns or a shorter
+  wall-clock budget than the service allows.
+- **Scope.** `table` names the one table the question is about, and `tables` names
+  several. With neither, the sub-agent is shown every table's card. A table named in
+  `tables` that has no card yet is left out and listed in `left_out`.
+- **How many facts.** `k` is the most facts returned, 10 when omitted. `statement` is the
+  query the facts came from, which is how to get every row again.
+- **A run that retrieves nothing is still a `200`.** `terminate` says how the run ended:
+  `answered`, `turn_cap`, `wall_cap`, `error`, or `escalated` after three attempts
+  validated no query. `error` then carries the reason and `facts` is empty.
+- **A written answer.** `"answer": true` adds a written answer in `answer`, composed from
+  the facts and citing their lines. The facts still come back beside it.
+
+A `429` here means as many sub-agent calls as the database serves at once are in
+progress. Retry after the `Retry-After` interval when one is given.
+
+### Graph routes
+
+Two routes answer from the knowledge graph: the facts read from the database's text.
+
+**Expand rows.** Hand over the rows a search or a statement returned, and get back the
+rows of every other table those rows point at, with the facts the graph holds for them.
+
+```bash
+curl -sS -X POST https://api.platform.infino.ws/v1/graph_expand/<database> \
+  -H "authorization: Bearer $INFINO_API_KEY" \
+  -H 'content-type: application/json' \
+  -d '{
+        "table_name": "issues",
+        "rows": [ { "_id": "1048", "title": "Checkout fails when the cart is empty" } ],
+        "query": "checkout empty cart"
+      }'
+```
+
+```json
+{
+  "seeds": 1,
+  "connected": [
+    {
+      "table": "code",
+      "rows": [
+        {
+          "path": "src/checkout/cart.rs",
+          "start_line": 88,
+          "content": "pub fn checkout(cart: &Cart) -> Result<Order, CheckoutError> {",
+          "relation": "defines checkout"
+        }
+      ]
+    }
+  ],
+  "facts": [
+    { "subject": "checkout", "relation": "rejects", "object": "an empty cart", "table": "issues", "via": "row" }
+  ]
+}
+```
+
+`rows` takes at most 200 rows, and the walk seeds from the first twenty. A row carrying
+`_id` seeds by it. A row carrying the table's key columns, or a path and a start line,
+is looked up. Any other row seeds nothing. `seeds` is how many of the given rows seeded
+the walk. When nothing was reached, `connected` is empty and `note` says why.
+
+**Query facts.** One SQL statement over the `facts` table, for every fact about a
+subject, a relation or a document, counted or listed. The statement reads `facts` alone
+and names no table of the database.
+
+```bash
+curl -sS -X POST https://api.platform.infino.ws/v1/graph_facts/<database> \
+  -H "authorization: Bearer $INFINO_API_KEY" \
+  -H 'content-type: application/json' \
+  -d '{ "sql": "SELECT subject, relation, object, document FROM facts WHERE subject = '\''Acme Corp'\'' LIMIT 20" }'
+```
+
+```json
+{
+  "rows": [
+    { "subject": "Acme Corp", "relation": "acquired", "object": "Globex", "document": "annual-report-2024" }
+  ]
+}
+```
+
+When no knowledge graph is built, `rows` is empty and `note` says why.
+
+### Before a table has a card
+
+The join key, graph expand and single-table card routes answer `404` for a table that
+has no card yet (see [When cards are built](#when-cards-are-built)). The sub-agent
+answers `503` while no table of the database has been described yet. Retry it after the
+`Retry-After` interval.
+
+## Using it from the SDKs
+
+The SDKs call the same routes, from release 0.13.4. `db` is a connection to your
+database, opened as in the [Cloud quickstart](/cloud/quickstart). These methods are
+experimental: like the routes, their signatures may change between releases. They work
+on an Infino Cloud connection only.
+
+<CodeGroup>
+
+```python Python icon="python"
+# A table's card, and the join keys among two to eight tables.
+card = db.table_card("issues")
+joins = db.join_keys(["issues", "comments"])
+
+# Every line of a full-text indexed column that holds a literal.
+found = db.find(
+    "code", "content", "retry_budget",
+    projection=["path", "start_line"], group_by="path", limit=2,
+)
+
+# Did these rows answer this question?
+statement = "SELECT path FROM code WHERE content ILIKE '%write_pointer%'"
+checked = db.validate(
+    "code", "content", statement, [{"path": "README.md"}],
+    "Where is `write_pointer` called?",
+)
+
+# The retrieval sub-agent. Each call runs a model loop billed to the account.
+answer = db.sub_agent(
+    "Which services logged a timeout calling `billing-api` last week?",
+    table="logs", projection=["service", "ts"], k=2,
+)
+```
+
+```typescript Node.js icon="node-js"
+// A table's card, and the join keys among two to eight tables.
+const card = db.tableCard("issues");
+const joins = db.joinKeys(["issues", "comments"]);
+
+// Every line of a full-text indexed column that holds a literal.
+const found = db.find("code", "content", "retry_budget", {
+  projection: ["path", "start_line"],
+  group_by: "path",
+  limit: 2,
+});
+
+// Did these rows answer this question?
+const statement = "SELECT path FROM code WHERE content ILIKE '%write_pointer%'";
+const checked = db.validate(
+  "code", "content", statement, [{ path: "README.md" }],
+  "Where is `write_pointer` called?",
+);
+
+// The retrieval sub-agent. Each call runs a model loop billed to the account.
+const answer = db.subAgent(
+  "Which services logged a timeout calling `billing-api` last week?",
+  { table: "logs", projection: ["service", "ts"], k: 2 },
+);
+```
+
+```rust Rust icon="rust"
+use infino::hosted::{FindOptions, SubAgentOptions, TableCardOptions};
+
+// A table's card, and the join keys among two to eight tables.
+let card = db.table_card("issues", &TableCardOptions::new())?;
+let joins = db.join_keys(&["issues", "comments"])?;
+
+// Every line of a full-text indexed column that holds a literal.
+let mut options = FindOptions::new();
+options.projection = Some(vec!["path".into(), "start_line".into()]);
+options.group_by = Some("path".into());
+options.limit = Some(2);
+let found = db.find("code", "content", "retry_budget", &options)?;
+
+// Did these rows answer this question? Rows are `serde_json` values.
+let statement = "SELECT path FROM code WHERE content ILIKE '%write_pointer%'";
+let checked = db.validate(
+    "code", "content", statement,
+    &[serde_json::json!({ "path": "README.md" })],
+    Some("Where is `write_pointer` called?"),
+)?;
+
+// The retrieval sub-agent. Each call runs a model loop billed to the account.
+let mut options = SubAgentOptions::new();
+options.table = Some("logs".into());
+options.projection = Some(vec!["service".into(), "ts".into()]);
+options.k = Some(2);
+let answer = db.sub_agent(
+    "Which services logged a timeout calling `billing-api` last week?",
+    &options,
+)?;
+```
+
+</CodeGroup>
+
+Python and Node.js return each answer as the JSON object shown for its route above. Rust
+returns a typed value from `infino::hosted`. `graph_expand` and `graph_facts` (Node.js:
+`graphExpand`, `graphFacts`) call the graph routes the same way. A table with no card
+yet raises `KeyError` in Python, throws an error with `status: 404` in Node.js, and
+returns an error in Rust.
