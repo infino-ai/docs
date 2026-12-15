@@ -96,6 +96,14 @@
             ]
           },
           {
+            "group": "SuperGrep",
+            "pages": [
+              "supergrep/getting-started",
+              "supergrep/using-supergrep",
+              "supergrep/pricing"
+            ]
+          },
+          {
             "group": "Reference",
             "pages": [
               "sql-reference",
