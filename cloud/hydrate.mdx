@@ -78,6 +78,82 @@ hydrate pick them, name them:
 
 `columns` limits which source columns are loaded.
 
+Add `"dry_run": true` to check a request before you load anything. The platform makes
+every check the load would make, including access to the source and listing and reading
+its files, then stops. It answers `200` when the load would be accepted and the refusal
+it would get otherwise. Send it once, then send the same request without it.
+
+## Choose which files are read
+
+By default a load reads every file under the source prefix. Three settings narrow that
+down when a prefix holds more than one kind of file, or more history than you want.
+
+**By file name.** `key_patterns` keeps the files whose name (the last segment of the
+key) matches one of the patterns. `*` stands for any run of characters and `?` for one.
+Use it when files of several kinds sit side by side:
+
+```json
+"key_patterns": ["*.parquet"]
+```
+
+This reads `events/2026-12-01/part-0.parquet` and skips `part-0.parquet.crc` beside it.
+
+**By where a file sits.** `path_columns` turns part of a file's path into a column, such
+as a date folder or a tenant id, and stamps it on every row the file gives. For files
+laid out as `events/<date>/part-0.parquet` under the source prefix:
+
+```json
+"path_columns": [
+  { "column": "event_date", "from": "key", "pattern": "{value}/{_*}", "type": "date" }
+]
+```
+
+`{value}` is where the column's value sits in the key, and `{_*}` stands for the rest
+of the path below it. `from` is `key` for the file's key relative to the prefix, or
+`bucket` for the bucket's name. `type` is `string` (the default), `int64`, `uint64`,
+`float64`, `date`, `timestamp` or `epoch_ms`. For Hive's `name=value` folders, use
+`"path_columns": { "hive": true }` instead.
+
+**By a range of those values.** `path_filter` reads only the files whose path columns
+meet every condition. Folders outside the range are never listed or read, so a load of
+the last 30 days of a long history only touches those 30 days:
+
+```json
+"path_filter": { "event_date": { "gte": "-30d" } }
+```
+
+The bounds are `gte`, `gt`, `lte`, `lt`, `eq` and `in`. A bound on a `date`,
+`timestamp` or `epoch_ms` column can be relative to when the source is listed: `-30d`,
+`-36h`. The filter decides what is read, not what the table keeps: a file that a moving
+window has passed stays in the table.
+
+## Load into a table that exists
+
+`if_exists` says what happens when the table is already there:
+
+- `refuse`, the default: the request is refused.
+- `append`: the source's rows are added to the table, which must already have the
+  columns, types and roles the source gives. Use it to load a long history in steps,
+  for example one month per request with its own `path_filter`.
+- `replace`: the table is dropped and loaded again from the source. Until the new load
+  finishes, the table is missing or partly loaded.
+
+## Large and wide loads
+
+A large load is split into parts that run side by side, each taking a share of the
+files. The platform picks the number from the source's size. To set it yourself, add
+`"parts": <n>`, up to 64. A resumed load must keep the count it started with.
+
+`batch` sizes the load's commits. Most loads leave it out. On a very wide table, smaller
+commits keep each one quick:
+
+```json
+"batch": { "commit_target_mb": 32, "max_rows_per_commit": 20000 }
+```
+
+If a long load stops before it finishes, send the same request again with
+`"resume": true` (see below). It continues from its last commit.
+
 ## Follow, stop, and resume
 
 ```bash
@@ -89,12 +165,16 @@ The reply shows the job's state, how far it has got, and the schema it settled o
 states are `pending`, `running`, `cancelling`, `stopped`, `succeeded`, `failed`, and
 `synced` for a table loaded with `sync`.
 
-- **Stop:** a `DELETE` to the same URL stops the job at its next commit.
+- **Stop:** a `DELETE` to the same URL stops a running job at its next commit.
+- **Clear:** a job that has ended keeps answering until you clear it. A `DELETE` on an
+  ended job removes its record so the table can be loaded again, and leaves the table
+  and its rows alone.
 - **Resume:** send the same request again with `"resume": true`. The job continues from
-  its last checkpoint instead of starting over.
-- **Failure:** by default, a job that fails for good drops the half-built table, so a
-  partial table is never served. Set `"on_failure": "keep"` to keep what was already
-  committed.
+  its last checkpoint instead of starting over. A resume must ask for the same data as
+  the original request.
+- **Failure:** by default, a job that fails for good or is cancelled keeps the rows it
+  already committed, and can be resumed. Set `"on_failure": "drop"` to drop the
+  half-built table instead, so a partial table is never served.
 
 While a job is writing a table, other appends and updates to that table are refused
 with `409`. The job is the table's only writer until it finishes.
@@ -119,6 +199,13 @@ curl -sS -X POST https://api.platform.infino.ws/v1/hydrate/<database>/logs/sync 
 A sync pass keeps the text indexes and embeddings the table was built with. A column
 that only appears in later files is stored as a plain column. It is not indexed or
 embedded until the table is loaded again.
+
+`sync` cannot be combined with `"if_exists": "append"`, because appended rows come from
+no file the table could track, and it is not available for a `prefix` source. A relative
+`path_filter` bound (`-30d`) is worked out again at each pass. When a column's type in
+the source changes in a way no cast survives, a pass rewrites the column to the new type
+by default. Set `"on_type_drift": "fail"` to stop the pass and leave the column alone
+instead.
 
 ## Next
 
