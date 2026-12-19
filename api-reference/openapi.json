@@ -1498,7 +1498,7 @@
         },
         "responses": {
           "200": {
-            "description": "Every join among the named tables, each as the two sides and the `ON` clause to write (`logs.instance_id = issues.instance_id`, `split_part(code.path, '/', 1) = issues.project`), with the share of the referencing side's values found on the other side and whether a statement counted it. The first call over a pair counts its joins on the data (the estimates from samples of the tables' values, and the joins the deployment's model proposes from the two cards, each measured by a statement) and records the verdict; later calls over the pair read it back while both tables stand as they were counted. `pairs` is the pairs the tables make, `counted` how many this call measured, `model_tokens` the tokens the proposing model used, the count this call's inference was billed on. What the inference was billed is in the `x-infino-inference-nanodollars` response header, 0 when no model ran.",
+            "description": "Every join among the named tables, each as the two sides and the `ON` clause to write (`logs.instance_id = issues.instance_id`, `split_part(code.path, '/', 1) = issues.project`), with the share of the referencing side's values found on the other side and whether a statement counted it. The first call over a pair counts its joins on the data (the estimates from samples of the tables' values, and the joins the deployment's model proposes from the two cards, each measured by a statement) and records the verdict; later calls over the pair read it back while both tables stand as they were counted. `pairs` is the pairs the tables make, `counted` how many this call measured, `unanswered` the pairs whose joins this call could not find because the proposing model failed on them (none of their joins is listed and nothing is recorded; call again later), `model_tokens` the tokens the proposing model used, the count this call's inference was billed on. What the inference was billed is in the `x-infino-inference-nanodollars` response header, 0 when no model ran.",
             "headers": {
               "x-infino-inference-nanodollars": {
                 "schema": {
@@ -4717,6 +4717,17 @@
             "description": "Texts of the row group being embedded now that the embedding model\nhas answered for, not yet committed; zero at each commit. What moves\nbetween commits, so a load embedding long text for hours is seen to\nbe working.",
             "minimum": 0
           },
+          "fields_past_cap": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The fields of the source's documents the load read that got no\ncolumn of their own, by path: the table holds as many columns as its\ncap admits, so their values stay in the column they were read from,\nwhich is indexed and embedded whole. The parts' together, each once,\nthe first 64 by path; absent while every field fits."
+          },
+          "fields_past_cap_more": {
+            "type": "boolean",
+            "description": "Whether more fields are past the cap than `fields_past_cap` names."
+          },
           "incomplete_count": {
             "type": "integer",
             "description": "How many source files are incomplete, all of them.",
@@ -5712,7 +5723,7 @@
         "properties": {
           "counted": {
             "type": "integer",
-            "description": "Pairs counted on the data by this call; the rest were read back from\nan earlier count.",
+            "description": "Pairs counted on the data by this call; the rest were read back from\nan earlier count, or are `unanswered`.",
             "minimum": 0
           },
           "joins": {
@@ -5732,6 +5743,16 @@
             "type": "integer",
             "description": "Pairs of tables the request spans.",
             "minimum": 0
+          },
+          "unanswered": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "description": "Pairs this call could not answer, each named by its two tables: the\nmodel that proposes joins failed on them, so none of their joins is\nlisted and nothing was recorded for them; a later call asks the model\nagain. Absent when every pair was answered."
           }
         }
       },
@@ -6821,6 +6842,13 @@
               "null"
             ],
             "description": "The column that says what kind of record each row is, when the\ntable mixes kinds: an event log's event name, a ledger's entry type.\nFound on the data: of the text columns that hold a short value in\nevery row and take few distinct ones, the one whose values best\npredict which of the table's other columns a row holds a value in.\nEach column's `kinds` counts its rows by this column's values.\nAbsent when no column predicts that, and on a table whose every\ncolumn holds a value in every row."
+          },
+          "link_column": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The column holding each row's own link: a text column whose every\nvalue is an `http://` or `https://` address, a different one in each\nrow - a message's permalink, a page's URL. An answer cites a row by\nit, as a link a reader can follow, and the citation pass checks an\nanswer's links against it. Found on the values, never the name.\nAbsent when no column is that."
           },
           "rows": {
             "type": "integer",
