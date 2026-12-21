@@ -72,8 +72,8 @@ once, and one over that is shed with HTTP `503` and `Retry-After: 1`.
 
 ## Query time
 
-A query that runs longer than 540 seconds returns HTTP `504`. The SDK gives up sooner: it
-stops waiting for a response after 300 seconds and raises a timeout error. Either way,
+A query that runs longer than 540 seconds returns HTTP `504`. The server's `504` arrives first: the SDK
+stops waiting for a response after 620 seconds by default (configurable via `request_timeout` / `requestTimeoutMs`) and raises a timeout error. Either way,
 narrow the query with a filter, a smaller `k`, or a `LIMIT`.
 
 ## Batching and throughput
