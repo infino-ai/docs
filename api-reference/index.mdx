@@ -77,6 +77,13 @@ The machine-readable OpenAPI 3.1 spec is served at
 [`https://api.platform.infino.ws/openapi.json`](https://api.platform.infino.ws/openapi.json) —
 point your code generator or client tooling at it as the source of truth.
 
+Two groups of the REST API are in **preview**, which means they are published and usable
+but their request and response shapes may change between releases. **Hydrate** loads a
+dataset from object storage into a table: see [Hydrate](/cloud/hydrate). **Agent** serves
+table cards, join keys, line search, result checks, graph lookups and the retrieval
+sub-agent, and needs the agent APIs enabled on your account: see
+[Auto context layer](/cloud/context-layer#using-it-over-rest).
+
 ## Local vs Cloud
 
 The SDKs connect to both local and Infino Cloud with the same calls. For where the two
