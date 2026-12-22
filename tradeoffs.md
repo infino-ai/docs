@@ -1,57 +1,140 @@
 ---
 title: "Infino tradeoffs: where it fits and where it doesn't"
-description: What Infino optimizes for and what it doesn't, an honest look at where this retrieval engine fits your workload and where another tool is a better choice.
+description: What Infino trades away for fast, cheap retrieval on object storage, why each tradeoff exists, and what to do when one of them matters for your workload.
 icon: "scale-balanced"
 ---
 
-**Infino optimizes for query speed-per-dollar on object storage. That choice
-buys fast, cheap retrieval over data you already keep in object storage, and
-it costs some things a tightly-coupled, in-cluster engine gives you.** This
-page is the honest envelope: where Infino is the right tool, and where it
-isn't.
+**Infino is a retrieval engine, not a transactional database.** It runs BM25
+full-text, vector, and SQL queries over one copy of your data, stored as
+standard Parquet in object storage. It optimizes for query speed per dollar on
+that storage. Every tradeoff below follows from that choice, and each one comes
+with the reason it exists and what to do if it matters for you.
 
-## What Infino is good at
+## Where Infino fits
 
-- **Fast warm queries.** On a 1-million-document index, a warm single-term BM25
-  query returns in the **microsecond range**. Once a query's byte ranges are
-  cached, search runs from local memory.
-- **Multi-modal retrieval over one copy.** BM25 full-text, vector search, and
-  SQL run over the same rows, and the search functions compose into SQL plans,
-  so there's no second system to sync and no client-side result stitching.
+| Your workload | Fit |
+| --- | --- |
+| Large corpora that mostly sit cold but must stay searchable | Strong |
+| Hybrid search (keyword + vector) with SQL filters, for RAG or agents | Strong |
+| Read-heavy, append-mostly data: documents, logs, events, agent context | Strong |
+| Data you want readable by other Parquet tools (DuckDB, Spark, Polars) | Strong |
+| High-rate row updates, multi-row transactions (OLTP) | Use an OLTP database |
+| Many independent writers hitting one table at once | Fits with one table per writer, see below |
+| One-shot queries over data nothing has touched before | Expect an object-store round trip on first touch |
+
+## What you get
+
+- **Fast warm queries.** On a 1-million-document index, a warm single-term
+  BM25 query returns in the **microsecond range**. Once a query's byte ranges
+  are cached, search runs from local memory.
+- **Three query modes over one copy.** BM25, vector search, and SQL run over the
+  same rows, and the search functions compose into SQL plans. There is no
+  second system to keep in sync and no client-side result stitching.
 - **Flat storage economics.** Data lives in object storage at object-storage
   prices, as standard Parquet, with no replication factor multiplying the
   footprint and no always-on storage tier to pay for between queries.
-- **Light operational surface.** It runs in-process as a library, so there's no
-  separate cluster to provision or keep warm.
+- **Two ways to run it.** Embed it as a library in your own process, with no
+  cluster to operate, or use [Infino Cloud](/cloud) as a hosted service.
 
-## What Infino is not (yet) the right tool for
+## The tradeoffs, and why
 
-- **Cold first-touch latency.** Object storage has high first-byte latency, so
-  the *first* query to touch a file pays an object-store round trip (hundreds
-  of milliseconds) before its bytes are cached. Infino prunes aggressively to
-  minimise what it fetches, but if your workload is dominated by one-shot
-  queries against never-before-touched data, that round trip is real. Warm and
-  repeated queries do not pay it.
-- **Bulk-ingest throughput is solid, not the headline.** Building indexes and
-  committing to object storage is parallel and respectable (a 1M-document index
-  builds in a couple of seconds in memory, ~470K docs/s with parallel writers),
-  but **ingest is not where Infino's biggest advantage is. Query latency is.**
-  If your workload is write-dominated rather than read-dominated, weigh that.
-- **Not a transactional database.** Writes are append-only with an atomic
-  commit as the durability boundary; updates and deletes go through tombstones,
-  not in-place row mutation. Infino is built for retrieval over largely
-  append-only corpora, not high-rate row-level OLTP.
-- **No SQL wire protocol.** The engine is embedded: you reach it as a library from
-  your own process, and external SQL clients (a Postgres or JDBC client, say) cannot
-  attach to it. Network access is through [Infino Cloud](/cloud), over its own HTTPS
-  API rather than a database wire protocol.
+### Append-only writes, not a transactional database
 
-The current, full performance picture (warm vs. cold, ingest throughput, index
-size, and the hardware it was recorded on) lives in
+**The trade.** Tables are append-only and time-ordered. An update is a delete
+plus an insert, through tombstones. There are no cross-table transactions.
+
+**Why.** Every commit is an immutable Parquet snapshot. That is what lets
+readers never block, lets any Parquet reader open the data, and keeps storage
+on cheap object storage instead of a mutable disk tier.
+
+**If it matters.** Keep row-level, high-rate mutations in your OLTP database
+(Postgres, MySQL) and index the data you retrieve over in Infino. Occasional
+updates and deletes are fine; constant in-place mutation is the wrong workload.
+
+### One writer per table
+
+**The trade.** Writes go through a single writer slot, so one writer commits to
+a table at a time, the same rule as Lucene's one `IndexWriter` per index.
+Readers are unbounded and never blocked.
+
+**Why.** A single writer makes each commit an atomic snapshot with no
+coordination service, no write locks for readers, and no compaction races.
+
+**If it matters.** Batch writes through one ingest process per table, or split
+data into one table per tenant or per source so writers never contend. Bulk
+ingest is parallel inside a single writer (about 470K docs/s with parallel
+index builders on a 1M-document load).
+
+### First-touch latency on object storage
+
+**The trade.** The first query to touch a file pays an object-store round trip,
+typically hundreds of milliseconds, before its bytes are cached.
+
+**Why.** Data lives in object storage rather than on always-on local disks. That
+is the source of the storage cost advantage. Infino prunes aggressively so a
+first query fetches only the byte ranges it needs, not whole files.
+
+**If it matters.** Warm and repeated queries do not pay the round trip. For
+latency-sensitive paths, run a warm-up query against the tables you serve. If your
+workload is mostly one-shot queries over never-touched data, weigh this cost.
+
+### Ingest is solid, not the headline
+
+**The trade.** A 1M-document index builds in a couple of seconds in memory, but
+ingest throughput is not where Infino leads. Query latency is.
+
+**If it matters.** For write-dominated workloads where you rarely query, a
+system tuned for ingest may serve you better.
+
+### Indexes live inside the Parquet file
+
+**The trade.** Infino's BM25 and vector indexes are stored inside each Parquet
+file. Other tools can read the file as plain Parquet, but if a tool that does
+not know about the indexes rewrites the file, the rewritten copy has no
+indexes.
+
+**Why.** Keeping data and indexes in one file means one artifact to store, copy,
+and version, with no separate index store to drift out of sync.
+
+**If it matters.** Read Infino files freely with DuckDB, Spark, Polars, or any
+Parquet reader. Write through Infino. If you rewrite data with another tool,
+re-ingest it through Infino to rebuild the indexes.
+
+### No SQL wire protocol
+
+**The trade.** The engine is embedded: you call it as a library from your own
+code in Rust, Python, or Node.js, and external SQL clients (a Postgres or JDBC
+client, say) cannot attach to it.
+
+**If it matters.** Network access is through [Infino Cloud](/cloud), over its
+own HTTPS API rather than a database wire protocol. You can also wrap the
+library in your own service.
+
+### Linux and macOS only
+
+**The trade.** There are no Windows builds today. The core uses Unix-only APIs.
+
+**If it matters.** Use WSL2 on Windows, or use [Infino Cloud](/cloud).
+
+### The API is 0.x
+
+**The trade.** The crate is on a 0.x version line, so the API can still change
+between minor versions.
+
+**What protects you.** The crate's public surface is pinned in
+`public-api.txt`, and each crate release is checked for breaking changes. A
+breaking change only ships in a new minor version, never in a patch. Pin a
+minor version in production.
+
+## Numbers
+
+The full performance picture (warm vs. cold, ingest throughput, index size, and
+the hardware it was recorded on) lives in
 [`benches/README.md`](https://github.com/infino-ai/infino/blob/main/benches/README.md).
 
 ## See also
 
 - [Object-storage-native retrieval](/core-concepts#object-storage-native-retrieval):
-  the model and why it makes these tradeoffs.
+  the model behind these tradeoffs.
+- [Infino Cloud limits](/cloud/limits): quotas and limits for the hosted service.
 - [Architecture overview](https://github.com/infino-ai/infino/blob/main/docs/architecture/overview.md): where Infino fits best.
