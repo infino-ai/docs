@@ -62,6 +62,12 @@ after a join or filter, match the function:
   Both read the full-text index, so `column` must be one you declared as an FTS
   column; naming an unindexed column fails with `no full-text index for column`. To match on
   a column without an index, filter it with plain SQL (`WHERE doc_id = '42'`).
+- **A JSON field as `column`**: on a JSON column indexed with the `json_path` analyzer and
+  storing typed paths, `column` may name one field of it as `<json column>.<key>.<key>`
+  (`'doc.answer.comment'`). `bm25_search`, `bm25_search_prefix`, `hybrid_search`,
+  `token_match` and `exact_match` then treat the field as a text column of its own, ranked
+  by the field's own statistics. A real column of that name wins. See
+  [JSON columns](/guides/json-columns#search-a-field-by-name).
 
 ### Examples
 
@@ -115,6 +121,53 @@ after the top `k` is chosen, so raise `k` when that filter is selective.
 SQL is read-only. `INSERT` / `UPDATE` / `DELETE` / `CREATE` are not available; create
 tables and mutate rows through the API (`create_table`, `append`, `update`, `delete`).
 </Note>
+
+## JSON functions
+
+A text column that holds JSON documents is read field by field with these scalar
+functions. Each takes the column, then a path: one argument per step, a string for an
+object key or a non-negative integer for an array position. A key is taken whole, so
+`json_get_str(doc, 'k8s.pod')` reads the key `k8s.pod`, not `pod` inside `k8s`. A missing
+path, a JSON `null`, and text that is not JSON all read as `NULL`; the query does not fail.
+
+| Function | Returns |
+| --- | --- |
+| `json_get_str(json, path...)` | the string at the path; `NULL` for a number, flag, array or object |
+| `json_get_int(json, path...)` | the integer at the path, or a string that spells one (`"-7"`); `NULL` for a fraction, an exponent, or a value outside 64-bit |
+| `json_get_float(json, path...)` | the number at the path as a float, or a string that spells one |
+| `json_get_bool(json, path...)` | the boolean at the path |
+| `json_get_json(json, path...)` | the value at the path as JSON text |
+| `json_get_array(json, path...)` | the array at the path, each element as JSON text |
+| `json_contains(json, path...)` | whether the path exists |
+| `json_length(json, path...)` | the number of elements of the array, or keys of the object, at the path |
+| `json_object_keys(json, path...)` | the keys of the object at the path |
+| `json_field_text(json, key...)` | the field's text as a search reads it: a string as is, a number or flag as written, an array of scalars one item per line |
+
+```sql
+-- filter and group on fields of a JSON column
+SELECT json_get_str(doc, 'service') AS service, count(*) AS tickets
+FROM tickets
+WHERE json_get_int(doc, 'priority') >= 5
+GROUP BY 1;
+
+-- a nested field, and the first element of an array
+SELECT json_get_str(doc, 'answer', 'comment'), json_get_str(doc, 'tags', 0)
+FROM tickets
+WHERE json_contains(doc, 'answer');
+```
+
+The `->` and `->>` operators are not supported. They bind looser than a comparison, so
+`doc->>'service' = 'billing'` would not mean what it reads as; use
+`json_get_str(doc, 'service') = 'billing'`.
+
+`text_match(column, 'query' [, 'mode'])` is a `WHERE` predicate that is true when the
+value holds the query's words, as `token_match` does for a column. It takes a JSON field
+too: `WHERE text_match(json_get_str(doc, 'answer', 'comment'), 'slow')`.
+
+On a column indexed with the [`json_path` analyzer](/guides/json-columns#the-json_path-analyzer),
+`json_contains`, `json_get_str(...)` compared with `=`, `IN` or `LIKE 'prefix%'`, and
+`text_match(json_get_str(...), ...)` read only the rows they match instead of parsing
+every document. See [JSON columns](/guides/json-columns).
 
 ## See also
 

@@ -61,7 +61,7 @@ and the hybrid / pushdown-filter paths. Call `fts` once per text column you want
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `column` | string | the text column to index |
-| `analyzer` | string | tokenizer; `standard` (default, lowercased Unicode words), `keyword` (whole value as one term), or `pattern` (split on non-`[A-Za-z0-9_]`). `keyword` and `pattern` take no stopwords or stemmer |
+| `analyzer` | string | tokenizer; `standard` (default, lowercased Unicode words), `keyword` (whole value as one term), `pattern` (split on non-`[A-Za-z0-9_]`), `split_by_non_alpha` (for log text: split on every ASCII character outside `[A-Za-z0-9]`, underscore included, and lowercase ASCII letters, so `send_email` holds `email`), or `json_path` (for a column of JSON documents; see [JSON columns](/guides/json-columns)). `keyword`, `pattern`, `split_by_non_alpha` and `json_path` take no stopwords or stemmer |
 | `stored` | bool | keep the raw text in the table; default `true`. `false` makes the column searchable but not readable back |
 | `k1` / `b` | float | BM25 term-frequency saturation and length normalization; pass both or neither |
 | `stopwords` | string (`english`) | stopword set removed at index and query time; default none |
@@ -69,6 +69,12 @@ and the hybrid / pushdown-filter paths. Call `fts` once per text column you want
 | `positions` | bool | record token positions; default `false`. Needed for phrase queries: a column without them errors on a phrase query |
 
 Each option is recorded with the table at create time and cannot be changed afterwards.
+
+`json_path` indexes every node of each document under its path, so `json_contains`,
+`json_get_str(...) =`, `IN`, `LIKE 'prefix%'` and `text_match(json_get_str(...), ...)` on
+the column read only the rows they match instead of parsing every document. It also keeps
+the `standard` words of the whole text, so `bm25_search`, `token_match` and their scores
+on the column are the same as under `standard`.
 
 ## Vector index: `vector(column, dim, metric)`
 

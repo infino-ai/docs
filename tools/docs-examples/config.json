@@ -12,6 +12,22 @@
       "mode": "run-python"
     },
     {
+      "page": "guides/json-columns.mdx",
+      "mode": "run-node"
+    },
+    {
+      "page": "guides/json-columns.mdx",
+      "mode": "run-python"
+    },
+    {
+      "page": "guides/json-columns.mdx",
+      "mode": "sql-functions"
+    },
+    {
+      "page": "guides/json-columns.mdx",
+      "mode": "typecheck-rust"
+    },
+    {
       "page": "cli.mdx",
       "mode": "cli",
       "section": "Quickstart"
