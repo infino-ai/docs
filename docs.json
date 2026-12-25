@@ -71,6 +71,7 @@
               "guides/tables",
               "guides/embeddings",
               "guides/indexing",
+              "guides/json-columns",
               "guides/search",
               "guides/embedded-search",
               "guides/hybrid-search-on-parquet",

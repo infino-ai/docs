@@ -1,0 +1,253 @@
+---
+title: "JSON columns: store, filter, and search JSON documents"
+sidebarTitle: "JSON columns"
+icon: "code"
+description: Keep JSON documents in one Infino text column, read their fields with SQL, index them by path with the json_path analyzer, search a field by name, and store common paths typed for fast ranges and aggregates.
+---
+
+When your rows carry JSON whose keys vary from row to row (event payloads, API responses,
+log attributes), you can keep each document as text in a single column instead of
+giving every field a column of its own. You read fields with SQL's
+[JSON functions](/sql-reference#json-functions), and a `json_path` full-text index on the
+column lets filters on those fields read only the rows they match.
+
+## Store JSON in a text column
+
+Declare a text column for the documents and give it a full-text index with the
+`json_path` analyzer. Append each document as a JSON string.
+
+<CodeGroup>
+
+```python Python icon="python"
+import json
+
+import infino
+import pyarrow as pa
+
+db = infino.connect("memory://")
+
+schema = pa.schema([
+    pa.field("ticket_id", pa.large_utf8(), nullable=False),
+    pa.field("doc", pa.large_utf8(), nullable=False),
+])
+tickets = db.create_table(
+    "tickets", schema,
+    infino.IndexSpec().fts("doc", analyzer="json_path"),
+)
+
+tickets.append([
+    {"ticket_id": "1", "doc": json.dumps({
+        "service": "billing", "priority": 3, "tags": ["refund", "card"],
+        "answer": {"comment": "Refund issued after a slow checkout."},
+    })},
+    {"ticket_id": "2", "doc": json.dumps({
+        "service": "search", "priority": 8, "tags": ["latency"],
+        "answer": {"comment": "Slow queries on large tables."},
+    })},
+])
+```
+
+```typescript Node.js icon="node-js"
+import { connect, IndexSpec } from "@infino-ai/infino";
+
+const db = connect("memory://");
+
+const tickets = db.createTable(
+  "tickets",
+  { ticket_id: "large_utf8", doc: "large_utf8" },
+  new IndexSpec().fts("doc", { analyzer: "json_path" }),
+);
+
+tickets.append([
+  { ticket_id: "1", doc: JSON.stringify({
+    service: "billing", priority: 3, tags: ["refund", "card"],
+    answer: { comment: "Refund issued after a slow checkout." },
+  }) },
+  { ticket_id: "2", doc: JSON.stringify({
+    service: "search", priority: 8, tags: ["latency"],
+    answer: { comment: "Slow queries on large tables." },
+  }) },
+]);
+```
+
+```rust Rust icon="rust"
+use std::sync::Arc;
+use infino::arrow_schema::{DataType, Field, Schema};
+use infino::{connect, FtsField, IndexSpec};
+
+let db = connect("memory://")?;
+
+let schema = Arc::new(Schema::new(vec![
+    Field::new("ticket_id", DataType::LargeUtf8, false),
+    Field::new("doc", DataType::LargeUtf8, false),
+]));
+let tickets = db.create_table(
+    "tickets", schema,
+    IndexSpec::new().fts(FtsField::new("doc").analyzer("json_path")),
+)?;
+
+// Build `batch` as an Arrow RecordBatch matching the schema, with each
+// document as a JSON string (see the Quickstart).
+tickets.append(&batch, None)?;
+```
+
+</CodeGroup>
+
+The JSON functions work on any text column, indexed or not. The index is what makes
+filters on a field fast.
+
+## The `json_path` analyzer
+
+`json_path` indexes every node of each document under its path, and each string value at
+its path. These filters on the column then read only the rows the index names, instead
+of parsing every document:
+
+- `json_contains(doc, 'tags')`
+- `json_get_str(doc, 'service') = 'billing'`, `IN ('billing', 'search')`, and
+  `LIKE 'bill%'`
+- `text_match(json_get_str(doc, 'answer', 'comment'), 'slow')`
+
+The column also keeps the `standard` words of the whole text, so `bm25_search` and
+`token_match` on `doc` find and score documents exactly as they would under the
+`standard` analyzer. Answers never depend on the index: a query returns the same rows
+with or without it.
+
+Like every analyzer, it is chosen when the table is created and cannot be changed
+afterwards. It takes no stopwords or stemmer. See [Indexing](/guides/indexing) for the other
+analyzers.
+
+## Read fields with SQL
+
+Each JSON function takes the column, then the path one step per argument: a string for an
+object key, an integer for an array position. A missing path, a `null`, or a document that
+is not JSON reads as `NULL`.
+
+<CodeGroup>
+
+```python Python icon="python"
+rows = db.query_sql("""
+    SELECT ticket_id,
+           json_get_str(doc, 'service')           AS service,
+           json_get_int(doc, 'priority')          AS priority,
+           json_get_str(doc, 'tags', 0)           AS first_tag
+    FROM tickets
+    WHERE json_get_str(doc, 'service') IN ('billing', 'search')
+      AND text_match(json_get_str(doc, 'answer', 'comment'), 'slow')
+    ORDER BY ticket_id
+""")
+print(rows.to_pylist())
+```
+
+```typescript Node.js icon="node-js"
+const rows = db.querySql(`
+  SELECT ticket_id,
+         json_get_str(doc, 'service')           AS service,
+         json_get_int(doc, 'priority')          AS priority,
+         json_get_str(doc, 'tags', 0)           AS first_tag
+  FROM tickets
+  WHERE json_get_str(doc, 'service') IN ('billing', 'search')
+    AND text_match(json_get_str(doc, 'answer', 'comment'), 'slow')
+  ORDER BY ticket_id
+`);
+console.log(rows);
+```
+
+</CodeGroup>
+
+Group and aggregate on a field the same way:
+
+```sql
+SELECT json_get_str(doc, 'service') AS service,
+       avg(json_get_int(doc, 'priority')) AS avg_priority
+FROM tickets
+GROUP BY 1;
+```
+
+The [SQL reference](/sql-reference#json-functions) lists every JSON function. The `->` and
+`->>` operators are not supported; use `json_get_str` and its typed siblings.
+
+## Typed paths for ranges and aggregates
+
+The path index answers presence, equality and prefix lookups, but it holds values as
+text. A range such as `json_get_int(doc, 'priority') > 5`, or an aggregate such as
+`avg(json_get_float(doc, 'latency_ms'))`, still parses every document. Typed paths fix
+that: each data file also stores the paths its own rows hold most as typed columns, with
+statistics, and the JSON functions read those columns instead of parsing. The answers are
+the same either way.
+
+The table schema keeps the one text column however many paths the documents hold. Each
+file types at most `cap` paths (1,024 by default, at most 16,384); any other path is read
+by parsing. An ungrouped, unfiltered `MIN`, `MAX` or `COUNT` of `json_get_int`,
+`json_get_float` or `json_get_bool` on a typed path is answered from the statistics
+without reading the column. The cost is a typed copy of the values in every file.
+
+<Note>
+Typed paths can only be declared from Rust for now, with `IndexSpec::json_paths`. A table
+created this way is read with the same SQL from Python and Node.js.
+</Note>
+
+```rust Rust icon="rust"
+use std::sync::Arc;
+use infino::arrow_schema::{DataType, Field, Schema};
+use infino::{connect, FtsField, IndexSpec, JsonPaths};
+
+let db = connect("./data")?;
+
+let schema = Arc::new(Schema::new(vec![
+    Field::new("ticket_id", DataType::LargeUtf8, false),
+    Field::new("doc", DataType::LargeUtf8, false),
+]));
+let tickets = db.create_table(
+    "tickets", schema,
+    IndexSpec::new()
+        .fts(FtsField::new("doc").analyzer("json_path"))
+        .json_paths(JsonPaths::new("doc").cap(512)),
+)?;
+
+let busiest = db.query_sql(
+    "SELECT json_get_str(doc, 'service') AS service, count(*) AS n
+     FROM tickets
+     WHERE json_get_int(doc, 'priority') > 5
+     GROUP BY 1",
+)?;
+```
+
+The column must be a stored text column with no range or vector index.
+
+## Search a field by name
+
+On a column with both the `json_path` index and typed paths, the search functions take a
+field as the column name followed by its keys: `doc.answer.comment`. The field is searched
+as if it were a text column of its own, analyzed with the `standard` analyzer, and ranked
+by the field's own statistics, so the top `k` is the one a separate `comment` column would
+give.
+
+```sql
+-- rank tickets by the words of one field
+SELECT _id, score
+FROM bm25_search('tickets', 'doc.answer.comment', 'slow checkout', 10)
+ORDER BY score DESC;
+
+-- unranked: rows whose field holds a word, or equals a value
+SELECT _id FROM token_match('tickets', 'doc.answer.comment', 'refund');
+SELECT _id FROM exact_match('tickets', 'doc.service', 'billing');
+```
+
+`bm25_search`, `bm25_search_prefix`, `hybrid_search`, `token_match` and `exact_match` all
+take a field this way. If the table has a real column with the same name, the column wins.
+A field is a path of keys only, with no array position, and fuzzy terms and phrases with a
+slop are refused on it. To return a field's text the way a search reads it, select
+`json_field_text(doc, 'answer', 'comment')`.
+
+## Infino Cloud
+
+A [hydrate](/cloud/hydrate) load gives every field of a JSON column a column of its own by
+default. Set `"json_mode": "paths"` in the load request to keep the documents in one
+column instead, indexed by path and with each file's most common paths typed, and read it
+with the JSON functions above.
+
+## See also
+
+- [SQL reference: JSON functions](/sql-reference#json-functions)
+- [Indexing](/guides/indexing)
+- [Search](/guides/search)
