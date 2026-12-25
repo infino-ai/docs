@@ -66,10 +66,9 @@ credentials are needed, since the platform owns the storage.
 | `INFINO_MCP_TEXT_COLUMN` | No | none | With `INFINO_MCP_TABLE`: the column of the fixed table that a search, count or match reads when a call names no `column`, in place of the one the server would pick. It must be a full-text indexed column of that table. |
 | `INFINO_MCP_ASK` | No | off | Set to `1`, `true` or `yes` to offer `infino_ask` on an Infino Cloud account with the agent tools on. Each ask runs a model loop billed to the account. |
 | `INFINO_MCP_WEB_FETCH` | No | off | Set to `1`, `true` or `yes` to offer `infino_web_fetch` on an Infino Cloud account with the agent tools on. |
-| `INFINO_MCP_API_TOOLS` | No | off | Set to `1`, `true`, `yes` or `on` to offer `infino_table_card` and `infino_validate` on an Infino Cloud account with the agent tools on, for a caller that drives its own retrieval. `infino_sql` then returns its rows without a check. |
 
-A value the server does not recognize for `INFINO_MCP_READ_ONLY`, `INFINO_MCP_SCOPE` or
-`INFINO_MCP_API_TOOLS` stops it at startup with the reason on stderr, so a typo cannot
+A value the server does not recognize for `INFINO_MCP_READ_ONLY` or `INFINO_MCP_SCOPE`
+stops it at startup with the reason on stderr, so a typo cannot
 leave it serving more than you meant. So does `INFINO_MCP_TEXT_COLUMN` when it names a
 column the fixed table does not have or does not index for full text, or when it is set
 without `INFINO_MCP_TABLE`.
@@ -255,8 +254,9 @@ Infino Cloud account without the layer or a local path or bucket.
 | `infino_page` | Agent tools, and a table of the database that has pages | The scanned page image a row came from, for tables parsed from scanned documents. |
 | `infino_ask` | Agent tools and `INFINO_MCP_ASK` | A plain-language question answered by a retrieval agent on Infino Cloud. It returns the rows it found and the statement that answers the question, never a summary. Each ask runs a model loop billed to the account. |
 | `infino_web_fetch` | Agent tools and `INFINO_MCP_WEB_FETCH` | The text of a public web page, fetched by Infino Cloud rather than from your machine. |
-| `infino_table_card` | Agent tools and `INFINO_MCP_API_TOOLS` | A table's card: columns with their index roles, per-column statistics and sample rows. |
-| `infino_validate` | Agent tools and `INFINO_MCP_API_TOOLS` | Infino Cloud's verdict on whether the rows a statement returned answer a question. |
+| `infino_table_card` | Agent tools | A table's card: columns with their index roles, per-column statistics and sample rows. |
+| `infino_validate` | Agent tools | Infino Cloud's verdict on whether the rows a statement returned answer a question. |
+| `infino_cite` | Agent tools | Checks a drafted answer's citations against the table its rows came from, before the answer is given. It names every link no row holds, and over a table of code it checks and repairs `path:line` citations. Where Infino Cloud runs its grading model, it also names cited sentences the rows do not bear out. |
 
 Read-only mode and a narrower `INFINO_MCP_SCOPE` remove some of these: see
 [Serve one user or one dataset](#serve-one-user-or-one-dataset).

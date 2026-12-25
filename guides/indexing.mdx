@@ -91,6 +91,30 @@ from the data when the index is built, and it calibrates probe width and rerank 
 per table and per `k` at query time. There are no partition or probe knobs to set, and
 the same declaration works from thousands of rows to hundreds of millions.
 
+**Serving modes trade memory for latency.** The default mode, `ivf`, keeps the index on
+storage and pages it through the cache, and it is the only mode that scales past RAM. Two
+opt-in modes hold an index in memory instead:
+
+| Mode | How it serves | Fits |
+| --- | --- | --- |
+| `ivf` (default) | Routes each query to a few clusters and reads them through the cache | Any size, including tables larger than RAM |
+| `hnsw_ivf` | A graph walk over an in-memory int8 copy, with an exact re-rank of the final candidates | Tables up to about 10M rows, when the lowest latency is worth the memory |
+| `flat_ivf` | An exhaustive scan over an in-memory 4-bit copy, so cold queries cost the same as warm ones | Small tables, below roughly 130K rows. Cosine only |
+
+Select a mode, and the recall the engine calibrates to, in the engine's YAML config:
+
+```yaml
+# ./infino.yaml, or $XDG_CONFIG_HOME/infino/config.yaml (~/.config/infino/config.yaml)
+vector:
+  target_recall: 0.99
+  search_mode: ivf   # ivf (default) | hnsw_ivf | flat_ivf
+```
+
+`optimize()` builds the selected mode and measures its recall on your data. It serves only
+if it reaches `target_recall`. Otherwise the default index keeps serving, and a mode that
+cannot answer a query falls back to it, so changing the mode can cost memory or latency
+but never correctness.
+
 <Note>
 You can index multiple text columns (call `fts` per column); a table currently supports only one vector column.
 **Scalar columns need no index declaration.** Filter them with SQL (`query_sql`); vector search's

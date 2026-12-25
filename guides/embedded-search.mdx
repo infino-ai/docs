@@ -300,9 +300,11 @@ backend. Every other line on this page stays the same.
 - **Your workload is constant row-level updates or multi-row transactions.** Infino is a
   retrieval engine, not a transactional database. Keep those writes in your OLTP
   database and index what you search over in Infino.
-- **Many writers update one table at the same moment.** Appends can run concurrently and
-  publish one at a time, but an update, delete, or schema change takes the table to
-  itself. A write that keeps losing raises a conflict error that is safe to retry.
+- **You commit to one table row by row at a high rate.** Appends, updates and deletes
+  from many threads and processes build their files side by side, but commits to a table
+  publish one at a time, and a commit that loses the race re-stacks and retries. Batch
+  writes rather than committing each row. Only a schema change that renames, drops or
+  retypes a column takes the table exclusively.
 - **Every query is a first query against a cold bucket.** On object storage, the first
   query to touch a file pays a round trip of typically hundreds of milliseconds. On local
   disk, or once bytes are cached, that cost goes away.

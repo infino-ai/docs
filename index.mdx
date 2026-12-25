@@ -24,6 +24,21 @@ it works under the hood.
   </Card>
 </CardGroup>
 
+## Use these docs with AI
+
+Coding agents can read these docs directly, and can learn to write Infino code:
+
+- **Docs MCP server.** Add `https://infino.ai/docs/mcp` as a remote MCP server in Claude
+  Code, Cursor, or any MCP client. It gives the agent a search tool over these pages.
+- **Plain text for models.** [`/docs/llms.txt`](https://infino.ai/docs/llms.txt) indexes
+  every page and [`/docs/llms-full.txt`](https://infino.ai/docs/llms-full.txt) holds them
+  all in one file. Add `.md` to any page URL for its Markdown.
+- **Agent skills.** [infino-ai/skills](https://github.com/infino-ai/skills) teaches Claude
+  Code, Cursor, and Codex how to install Infino and write working search code. Install it
+  with `npx skills add infino-ai/skills`.
+- **Your data, over MCP.** The [Infino MCP server](/integrations/mcp)
+  (`@infino-ai/mcp-server`) lets an agent search, filter, and query your own tables.
+
 ## Get help
 
 Questions or run into something? Open an issue on [GitHub](https://github.com/infino-ai/infino/issues).

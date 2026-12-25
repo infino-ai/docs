@@ -19,7 +19,7 @@ with the reason it exists and what to do if it matters for you.
 | Read-heavy, append-mostly data: documents, logs, events, agent context | Strong |
 | Data you want readable by other Parquet tools (DuckDB, Spark, Polars) | Strong |
 | High-rate row updates, multi-row transactions (OLTP) | Use an OLTP database |
-| Many independent writers hitting one table at once | Fits with one table per writer, see below |
+| Many independent writers hitting one table at once | Fits, commits publish one at a time, see below |
 | One-shot queries over data nothing has touched before | Expect an object-store round trip on first touch |
 
 ## What you get
@@ -51,19 +51,24 @@ on cheap object storage instead of a mutable disk tier.
 (Postgres, MySQL) and index the data you retrieve over in Infino. Occasional
 updates and deletes are fine; constant in-place mutation is the wrong workload.
 
-### One writer per table
+### Commits publish one at a time
 
-**The trade.** Writes go through a single writer slot, so one writer commits to
-a table at a time, the same rule as Lucene's one `IndexWriter` per index.
-Readers are unbounded and never blocked.
+**The trade.** Appends, updates and deletes from any number of threads and
+processes build their files side by side, but each commit is one atomic swap of
+the table's manifest, so commits to a table publish one at a time. A commit
+that loses the swap re-stacks its files on the newer manifest and retries,
+without rebuilding them. Only a schema change that renames, drops or retypes a
+column takes the table exclusively. Readers are unbounded and never blocked.
 
-**Why.** A single writer makes each commit an atomic snapshot with no
-coordination service, no write locks for readers, and no compaction races.
+**Why.** An atomic manifest swap makes each commit a consistent snapshot with no
+coordination service, no lock service and no write locks for readers. See
+[How do concurrent writes work?](/faq#how-do-concurrent-writes-work).
 
-**If it matters.** Batch writes through one ingest process per table, or split
-data into one table per tenant or per source so writers never contend. Bulk
-ingest is parallel inside a single writer (about 470K docs/s with parallel
-index builders on a 1M-document load).
+**If it matters.** Batch writes, a document or a folder per commit rather than a
+row per commit, so commits do not queue behind each other. Split data into one
+table per tenant or per source when writers are independent. Bulk ingest is
+parallel inside one write (about 470K docs/s with parallel index builders on a
+1M-document load).
 
 ### First-touch latency on object storage
 
@@ -116,15 +121,15 @@ library in your own service.
 
 **If it matters.** Use WSL2 on Windows, or use [Infino Cloud](/cloud).
 
-### The API is 0.x
+### Breaking changes need a major version
 
-**The trade.** The crate is on a 0.x version line, so the API can still change
-between minor versions.
+**The trade.** Infino follows semver from 1.0. A breaking change bumps the major
+version (`1.x` to `2.0`), so minor and patch upgrades are safe to take, and a
+major upgrade can need code changes.
 
 **What protects you.** The crate's public surface is pinned in
-`public-api.txt`, and each crate release is checked for breaking changes. A
-breaking change only ships in a new minor version, never in a patch. Pin a
-minor version in production.
+`public-api.txt`, and each crate release is checked for breaking changes before
+it ships. Pin a major version in production.
 
 ## Numbers
 

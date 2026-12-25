@@ -10,7 +10,9 @@ Infino builds the vector index over them.
 
 ## The pattern
 
-1. Declare a fixed-width vector column whose dimension matches your model's output.
+1. Declare a fixed-width vector column whose dimension matches your model's output. The
+   dimension must be between 16 and 4096. A model with fewer dimensions is rejected when
+   the index is declared.
 2. Declare a vector index on it with the **same dimension** and a distance **metric**.
 3. Embed your text and append the vectors alongside the rows.
 
@@ -72,6 +74,9 @@ Match the index metric to how your embeddings are produced:
 | `cosine` | you want cosine distance (most sentence-transformer and OpenAI models). Infino normalizes stored and query vectors for you, so they need not be unit length |
 | `l2sq` | you want squared Euclidean distance |
 | `negdot` | you want dot-product similarity over unnormalized vectors |
+
+Python and Node.js also accept `l2` for `l2sq` and `dot` for `negdot`. In Rust, use the
+`Metric::Cosine`, `Metric::L2Sq` and `Metric::NegDot` variants.
 
 ## See also
 
