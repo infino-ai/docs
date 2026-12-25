@@ -140,11 +140,22 @@
         "tab": "API Reference",
         "groups": [
           {
-            "group": "SDKs & CLI",
+            "group": "SDKs",
             "pages": [
               "api-reference/index",
-              "api-reference/parity",
-              "cli"
+              "api-reference/parity"
+            ]
+          },
+          {
+            "group": "CLI",
+            "pages": [
+              "cli",
+              "cli/search-parquet",
+              "cli/events",
+              "cli/cloud-load",
+              "cli/scripting",
+              "cli/maintenance",
+              "cli/reference"
             ]
           },
           {

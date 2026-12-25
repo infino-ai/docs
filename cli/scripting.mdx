@@ -1,0 +1,211 @@
+---
+title: "Scripting the infino CLI and driving it from agents"
+sidebarTitle: "Scripting and agents"
+icon: "robot"
+description: Run the infino CLI unattended. JSON and CSV output, errors as one JSON object on stderr, stable exit codes, confirmations and --yes, CI with INFINO_API_KEY, and agent skills for Claude Code and Cursor.
+---
+
+The CLI is built to be called from scripts, CI jobs, and coding agents as well
+as typed by hand. Rows come out as JSON or CSV, a failure comes out as one JSON
+object with a stable kind and exit code, and nothing waits for input unless a
+person is at a terminal.
+
+## The example table
+
+The examples on this page use a small table of notes on local disk:
+
+```yaml notes.yaml
+- { name: id, type: int64 }
+- { name: body, type: large_utf8 }
+```
+
+```json notes.ndjson
+{"id": 1, "body": "Rotate the storage keys every ninety days."}
+{"id": 2, "body": "Old draft, safe to delete."}
+{"id": 3, "body": "Storage costs dropped after moving logs to object storage."}
+```
+
+```bash
+infino table create notes --schema notes.yaml --file notes.ndjson --fts body --uri file://./data
+```
+
+## Output formats
+
+Every command that returns rows takes `--output table` (the default), `json`,
+or `csv`. `json` writes one object per line (NDJSON), not a single array:
+
+```bash
+infino bm25-search notes body "storage" --fields id,body,score --output json --uri file://./data
+```
+
+```json
+{"id":3,"body":"Storage costs dropped after moving logs to object storage.","score":0.27190292}
+{"id":1,"body":"Rotate the storage keys every ninety days.","score":0.21363801}
+```
+
+```bash
+infino bm25-search notes body "storage" --fields id,score --output csv --uri file://./data
+```
+
+```
+id,score
+3,0.27190292
+1,0.21363801
+```
+
+`--expand-json` writes a string column that holds a JSON document as nested
+JSON instead of an escaped string; see [the events
+tutorial](/cli/events#get-json-out). Commands that report a result rather than
+rows (`table create`, `row insert`, `count`) print one plain line.
+
+## Errors
+
+With `--output json`, a failure writes exactly one JSON object to stderr and
+nothing to stdout. `kind` is stable and safe to branch on; `message` is for
+people; `hint` is present when there is a next step to suggest.
+
+```bash
+infino table describe nope --output json --uri file://./data; echo "exit $?"
+```
+
+```
+{"error":{"hint":"run `infino table ls` to see the tables at this location","kind":"not_found","message":"failed to open table `nope`: not found: open_table(nope): nope"}}
+exit 3
+```
+
+Creating a table whose name is taken is a conflict:
+
+```bash
+infino table create notes --schema notes.yaml --file notes.ndjson --output json --uri file://./data; echo "exit $?"
+```
+
+```
+{"error":{"hint":"the name is already taken, or another writer won the race; pick another name or retry","kind":"conflict","message":"creating table `notes`: already exists: create_table(notes): notes"}}
+exit 5
+```
+
+With `--output table` or `csv`, errors stay human-readable text on stderr. The
+exit codes are the same either way.
+
+## Exit codes
+
+| Code | `kind` | Meaning |
+| --- | --- | --- |
+| 0 | | Success |
+| 1 | `general` | Any other failure, such as a SQL error |
+| 2 | `usage` | Bad arguments or flags |
+| 3 | `not_found` | The table or database does not exist |
+| 4 | `auth` | The API key or storage credentials were refused (401 or 403) |
+| 5 | `conflict` | The name is taken, or a concurrent writer won the race; retry |
+| 6 | `aborted` | A confirmation was answered no; nothing changed |
+
+The codes are part of the CLI's interface and are not renumbered between
+releases.
+
+## Confirmations and --yes
+
+These commands remove or replace data, and ask before they do it when run on a
+terminal:
+
+- `table rm`
+- `table gc`
+- `row update`
+- `row delete`
+- `load --if-exists replace` (not with `--dry-run`)
+
+The question defaults to no, and answering no exits with code 6. Without a
+terminal (a script, an agent, CI) nothing is asked and the command runs. Pass
+`--yes` (`-y`) anyway in automation, so the intent is written down and the
+command behaves the same when someone runs it by hand:
+
+```bash
+infino row delete notes --where "id = 2" --yes --uri file://./data
+```
+
+```
+matched 1, tombstoned 1, not found 0
+```
+
+```bash
+infino table rm notes --yes --uri file://./data
+```
+
+```
+dropped table `notes`
+```
+
+## Branch on the result in a script
+
+Check the exit code rather than parsing messages. A script that creates a table
+only when it is missing:
+
+```bash
+#!/usr/bin/env bash
+set -u
+export INFINO_URI=file://./data
+
+infino table describe notes > /dev/null 2>&1
+case $? in
+  0) echo "notes exists" ;;
+  3) infino table create notes --schema notes.yaml --file notes.ndjson --fts body ;;
+  *) echo "could not check the table" >&2; exit 1 ;;
+esac
+```
+
+`INFINO_URI` stands in for `--uri` on every command, and `INFINO_API_KEY` for
+`--api-key`.
+
+## Run in CI
+
+In CI, read the Infino Cloud key from your secret store into `INFINO_API_KEY`.
+Don't run `login` there: it is for interactive machines, and it saves the key
+to a file.
+
+```yaml
+# .github/workflows/reindex-docs.yml
+jobs:
+  load:
+    runs-on: ubuntu-latest
+    env:
+      INFINO_API_KEY: ${{ secrets.INFINO_API_KEY }}
+      INFINO_URI: https://api.platform.infino.ws/my-app
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm install -g @infino-ai/infino-cli
+      - run: infino row insert docs --file build/docs.ndjson --format ndjson --output json
+```
+
+For `s3://`, `gs://`, or `az://` targets, prefer the runner's cloud identity
+(an OIDC role, for example) over static keys. With no `--storage-option`
+flags, the CLI uses it. The CLI never reads `AWS_*` or `AZURE_*` environment
+variables.
+
+## Agent skills
+
+`infino skills install` writes skill files that teach a shell-native coding
+agent (Claude Code, Cursor) how to drive the CLI: which command to use for a
+task, how to build a schema, and the rules above for running unattended.
+
+```bash
+infino skills install                  # into ~/.claude/skills
+infino skills install --dir ./skills   # or into another directory
+infino skills status --dir ./skills
+```
+
+```
+installed 6 skill files -> ./skills
+[ok] ./skills/infino/SKILL.md
+[ok] ./skills/infino/references/WORKFLOWS.md
+[ok] ./skills/infino-search/SKILL.md
+[ok] ./skills/infino-search/references/SEARCH.md
+[ok] ./skills/infino-data/SKILL.md
+[ok] ./skills/infino-data/references/SCHEMA.md
+```
+
+`skills status` checks only that each file exists. Run `skills install` again
+after upgrading the CLI to pick up the skills that ship with the new version.
+
+The skills tell the agent to pass `--output json`, check exit codes, pass
+`--yes` on the commands above, and never put an API key on the command line.
+For agents that call tools over MCP rather than a shell, use the [MCP
+server](/integrations/mcp).

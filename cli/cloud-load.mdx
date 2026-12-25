@@ -1,0 +1,158 @@
+---
+title: "Load a bucket into Infino Cloud with the CLI"
+sidebarTitle: "Load into Infino Cloud"
+icon: "cloud-arrow-up"
+description: Use infino login, load, and sync to have Infino Cloud read Parquet, NDJSON, CSV, Iceberg, or Delta files straight from your bucket into a searchable table, without the data passing through your machine.
+---
+
+`infino load` asks [Infino Cloud](/cloud) to read files from storage and
+write them into a table. The service reads the files where they are, works out
+the schema, and builds the indexes; nothing streams through the machine running
+the command. Use it when the data already sits in a bucket and is too large, or
+too far away, to send through `row insert`.
+
+`load` is the CLI form of [hydrate](/cloud/hydrate), which describes what the
+service reads and builds in more detail. Hydrate is turned on per account:
+contact [support@infino.ai](mailto:support@infino.ai) to turn it on.
+
+<Note>
+`load` and `sync` need an Infino Cloud database URI
+(`https://api.platform.infino.ws/<database>`). With a `file://`, `s3://`, or
+other local URI they stop before connecting and point you to `table create` and
+`row insert`, which load local files.
+</Note>
+
+## Log in
+
+Save your API key once with `login`. It reads the key from a hidden prompt (or
+from stdin when piped), checks it against the service, and makes the URI the
+default for later commands:
+
+```bash
+infino login --uri https://api.platform.infino.ws/my-app
+infino database create
+```
+
+After that, `--uri` can be left out. See [Log in and use
+profiles](/cli#log-in-and-use-profiles) for profiles and the order in which a
+key is picked. In CI, set `INFINO_API_KEY` instead of logging in.
+
+## Check the load first
+
+The source is either your own bucket (`--bucket`, with an optional `--prefix`)
+on the same cloud as the service, or a prefix in the database's own storage
+(`--prefix` alone). Grant the service read access on the bucket first; the
+[hydrate page](/cloud/hydrate#what-it-reads) explains how.
+
+`--dry-run` makes every check the load would make, including access to the
+source and reading its files, then stops without writing anything:
+
+```bash
+infino load --bucket my-exports --prefix events/2026/ --table events --format ndjson --dry-run
+```
+
+The answer is the service's JSON: the request it would accept, or the reason it
+would refuse it.
+
+## Start the load
+
+Send the same command without `--dry-run`. It returns as soon as the service
+accepts the job, and the load runs on the service:
+
+```bash
+infino load --bucket my-exports --prefix events/2026/ --table events --format ndjson --fts msg --fts host:keyword --no-embed
+```
+
+With no index flags, the service samples the data and picks the text columns to
+index and the text to embed. The flags take that choice over:
+
+| Flag | Effect |
+| --- | --- |
+| `--format` | `parquet` (the default), `orc`, `ndjson`, `csv`, `iceberg`, `delta`, `elasticsearch_snapshot`, or `auto` to detect it from the files. |
+| `--fts COL[:ANALYZER]` | A full-text index on `COL`, optionally with an analyzer such as `keyword`. Repeatable. |
+| `--no-fts` | Build no full-text index. |
+| `--embed COL:SRC1,SRC2` | Add an embedding column `COL` built from the text columns `SRC1`, `SRC2`. |
+| `--no-embed` | Build no embedding column. |
+| `--json-mode promote\|paths` | How a column of JSON documents is stored: `promote` gives every field its own column; `paths` keeps the documents in one column, indexed by path, as in [the events tutorial](/cli/events#search-inside-json-documents). |
+| `--if-exists refuse\|append\|replace` | What happens when the table exists. See below. |
+
+## Follow it
+
+```bash
+infino load status events
+```
+
+The answer shows the job's state, its progress, and the schema it settled on.
+The states are `pending`, `running`, `cancelling`, `stopped`, `succeeded`,
+`failed`, and `synced` for a table loaded with sync. When it reports
+`succeeded`, search the table like any other:
+
+```bash
+infino bm25-search events msg "timeout" -k 10 --fields host,msg
+```
+
+To stop a running load, or to clear the record of one that has ended so the
+table can be loaded again:
+
+```bash
+infino load cancel events
+```
+
+Rows already written stay in the table.
+
+## Load a folder of tables
+
+Leave out `--table` and the service loads one table per folder under the
+source. The answer carries a plan id; follow the plan, and the tables it found,
+with `load plan-status`:
+
+```bash
+infino load --bucket my-exports --prefix warehouse/ --format parquet
+infino load plan-status <plan-id>
+```
+
+## Load into a table that exists
+
+`--if-exists` decides what happens when the table is already there:
+
+- `refuse`: the load is refused. This is the service's default.
+- `append`: the source's rows are added. The table must already have the
+  columns, types, and indexes the source gives. Use it to load a long history
+  in steps.
+- `replace`: the table is dropped and loaded again from the source. Until the
+  new load finishes, the table is missing or partly loaded.
+
+Because `replace` removes data, on a terminal the CLI asks first and defaults
+to no:
+
+```
+Replace table `events` with this load? [y/N]
+```
+
+Answering no exits with code 6 and changes nothing. `--yes` skips the question;
+runs without a terminal are not asked. A `--dry-run` never asks.
+
+## Re-sync a table
+
+A table loaded with sync tracks the files in its source: each pass loads new
+files, reloads changed ones, and removes the rows of files that are gone. Sync
+is set when the table is loaded through the [hydrate API](/cloud/hydrate#keep-a-table-in-sync).
+To run a pass now, or to see what a pass would change without applying it:
+
+```bash
+infino sync events --dry-run
+infino sync events
+```
+
+## When to use load, and when row insert
+
+| | `infino load` | `table create` / `row insert` |
+| --- | --- | --- |
+| Where the files are | Your bucket, or the database's storage | The machine running the CLI |
+| Where the work runs | On Infino Cloud | On your machine |
+| Targets | Infino Cloud only | Any `--uri`: local disk, S3, GCS, Azure, Infino Cloud |
+| Formats | Parquet, ORC, NDJSON, CSV, Iceberg, Delta, Elasticsearch snapshots | Parquet, NDJSON |
+| Indexes | Picked by the service unless you name them | Named with flags or the schema file |
+
+Against Infino Cloud, `row insert` sends each window as a request of at most
+100 MiB, so it suits incremental appends. Use `load` for the bulk of the data.

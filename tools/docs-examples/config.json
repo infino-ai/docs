@@ -33,6 +33,55 @@
       "section": "Quickstart"
     },
     {
+      "page": "cli/search-parquet.mdx",
+      "mode": "cli",
+      "sections": [
+        "Make a Parquet file",
+        "Create a searchable table",
+        "Search it",
+        "Query it with SQL",
+        "Add more files"
+      ]
+    },
+    {
+      "page": "cli/events.mdx",
+      "mode": "cli",
+      "sections": [
+        "Describe the events",
+        "Create the table",
+        "Search messages",
+        "Match exact values",
+        "Search inside JSON documents",
+        "Query JSON fields in SQL",
+        "Get JSON out",
+        "Keep appending",
+        "Declare the indexes in the schema file"
+      ]
+    },
+    {
+      "page": "cli/scripting.mdx",
+      "mode": "cli",
+      "sections": ["The example table", "Output formats", "Errors", "Confirmations and --yes"]
+    },
+    {
+      "page": "cli/maintenance.mdx",
+      "mode": "cli",
+      "sections": [
+        "The example table",
+        "Update and delete rows",
+        "Compact small files",
+        "Reclaim storage",
+        "Check indexes after an engine upgrade",
+        "Reindex",
+        "Remove a table"
+      ]
+    },
+    {
+      "page": "cli/reference.mdx",
+      "mode": "cli",
+      "section": "Schema file"
+    },
+    {
       "page": "cloud/quickstart.mdx",
       "mode": "typecheck-program"
     },

@@ -1,0 +1,226 @@
+---
+title: "Maintain tables with the infino CLI"
+sidebarTitle: "Maintain tables"
+icon: "broom"
+description: Update and delete rows, compact small files with table optimize, reclaim storage with table gc, and check and repair full-text indexes after an engine upgrade with table staleness and table reindex.
+---
+
+A table needs little care, but three things build up over time. Each append
+writes new files, so many small appends leave many small files. Updates and
+deletes mark rows as removed rather than rewriting files. And compaction leaves
+the files it replaced behind until they are collected. This page covers the
+commands for each, plus checking indexes after an engine upgrade.
+
+`table gc`, `table staleness`, and `table reindex` need durable storage
+(`file://`, `s3://`, `gs://`, `az://`); they have nothing to do on `memory://`.
+
+## The example table
+
+```yaml notes.yaml
+- { name: id, type: int64 }
+- { name: body, type: large_utf8 }
+```
+
+```json notes.ndjson
+{"id": 1, "body": "Rotate the storage keys every ninety days."}
+{"id": 2, "body": "Old draft, safe to delete."}
+{"id": 3, "body": "Storage costs dropped after moving logs to object storage."}
+```
+
+```json more.ndjson
+{"id": 4, "body": "Compaction merges small files into larger ones."}
+{"id": 5, "body": "Run gc after compaction to free the replaced files."}
+```
+
+```bash
+infino table create notes --schema notes.yaml --file notes.ndjson --fts body --uri file://./data
+infino row insert notes --file more.ndjson --format ndjson --uri file://./data
+```
+
+```
+created table `notes` with 3 rows
+ingested 2 rows into `notes`
+```
+
+## Update and delete rows
+
+`row update` replaces the rows a SQL predicate matches with the rows in a file.
+The file must hold as many rows as the predicate matches:
+
+```json fix.ndjson
+{"id": 1, "body": "Rotate the storage keys every thirty days."}
+```
+
+```bash
+infino row update notes --where "id = 1" --set-file fix.ndjson --yes --uri file://./data
+infino row delete notes --where "id = 2" --yes --uri file://./data
+```
+
+```
+matched 1, tombstoned 1, not found 0
+matched 1, tombstoned 1, not found 0
+```
+
+```bash
+infino query "SELECT id, body FROM notes ORDER BY id" --uri file://./data
+```
+
+```
++----+------------------------------------------------------------+
+| id | body                                                       |
++----+------------------------------------------------------------+
+| 1  | Rotate the storage keys every thirty days.                 |
+| 3  | Storage costs dropped after moving logs to object storage. |
+| 4  | Compaction merges small files into larger ones.            |
+| 5  | Run gc after compaction to free the replaced files.        |
++----+------------------------------------------------------------+
+```
+
+`--where` is any SQL predicate over the table's columns, such as
+`"ts < 1767225600000"` or `"host = 'api-1' AND level = 'debug'"`. Removed rows
+are marked, not rewritten: they stop matching at once, and their bytes are
+reclaimed by compaction and gc, below. Both commands ask for confirmation on a terminal;
+`--yes` skips it.
+
+## Compact small files
+
+`table optimize` merges small or mostly-deleted files into larger ones:
+
+```bash
+infino table optimize notes --uri file://./data
+```
+
+```
+optimized `notes`
+```
+
+Run it after a burst of small appends or a large delete. The defaults suit most
+tables; three flags tune them:
+
+| Flag | Meaning |
+| --- | --- |
+| `--max-merge-input-mb N` | Cap on the raw input bytes one merge packs, in MB. It is not a bound on the merge's memory. `--max-memory-mb` is the old name and still works. |
+| `--min-fill-percent P` | Only compact files below this fill percent (0 to 100). |
+| `--target-superfile-size-mb S` | Target size of a merged file, in MB. |
+
+```bash
+infino table optimize notes --max-merge-input-mb 1024 --target-superfile-size-mb 256 --uri file://./data
+```
+
+## Reclaim storage
+
+Compaction and interrupted writes leave files that no version of the table
+uses any more. `table gc` deletes them. `--older-than-secs` is a safety
+window: files newer than that are skipped, so a reader or writer still using
+them is never cut off.
+
+```bash
+infino table gc notes --older-than-secs 3600 --yes --uri file://./data
+```
+
+```
+deleted 0 objects, freed 0 bytes (skipped 6 live, 26 too new, 0 errors)
+```
+
+On this fresh table every leftover file is less than an hour old, so all of
+them were skipped as too new. Run with the window on a schedule and each pass
+collects what the window has passed.
+
+<Warning>
+The default window is `0`, which deletes every unused file at once. Use it only
+when nothing else is reading or writing the table. When anything might be, pass
+a window such as `3600`.
+</Warning>
+
+## Check indexes after an engine upgrade
+
+A table keeps working after you upgrade the CLI, but files an older engine
+wrote can carry an older full-text index layout, or terms from an older text
+analysis. Nothing migrates them automatically. `table staleness` reports how
+far behind a table is, and writes nothing:
+
+```bash
+infino table staleness notes --uri file://./data
+```
+
+```
++---------+------------+-----------------+---------------------+------------------+----------------------+----------------------+
+| current | superfiles | needing_rewrite | awaiting_reanalysis | bytes_to_rewrite | unrepairable_columns | inconsistent_footers |
++---------+------------+-----------------+---------------------+------------------+----------------------+----------------------+
+| true    | 1          | 0               | 0                   | 0                |                      |                      |
++---------+------------+-----------------+---------------------+------------------+----------------------+----------------------+
+```
+
+- `current` is `true` when a reindex would do nothing.
+- `needing_rewrite` counts files whose index layout is behind; rewriting them
+  is cheap. `bytes_to_rewrite` sizes that work.
+- `awaiting_reanalysis` counts files whose terms came from an older analysis.
+  Fixing those re-tokenizes the stored text, which costs more.
+- `unrepairable_columns` names index-only columns (created with
+  `stored=false`). Their text is not stored, so only loading the rows again can
+  fix them.
+
+## Reindex
+
+`table reindex --plan` lists the files a reindex would repair, and how, without
+changing anything. On a current table it lists none:
+
+```bash
+infino table reindex notes --plan --uri file://./data
+```
+
+```
+(no rows)
+```
+
+`table reindex` does the repair and reports what it did:
+
+```bash
+infino table reindex notes --uri file://./data
+```
+
+```
++-----------+-----------------+---------------------+---------------------+----------------------+----------------------+
+| rewritten | already_current | awaiting_reanalysis | held_by_another_run | unrepairable_columns | inconsistent_footers |
++-----------+-----------------+---------------------+---------------------+----------------------+----------------------+
+| 0         | 1               | 0                   | 0                   |                      |                      |
++-----------+-----------------+---------------------+---------------------+----------------------+----------------------+
+```
+
+`--mode` sets how much it repairs:
+
+- `auto` (the default) gives each file the cheapest repair that makes it
+  current.
+- `rewrite` brings the index layout current and keeps the terms. Cheap.
+- `reanalyze` rebuilds terms from the stored text. Expensive on a large table.
+
+A reindex is safe to repeat: files already current are left alone. If
+`held_by_another_run` is not zero, another reindex was working on those files;
+run it again once that one finishes. `--stale-seal-timeout-ms` lets a run take
+over files whose previous run stopped without finishing, once its claim is
+that old.
+
+Both commands print rows, so `--output json` gives you something to check in a
+script, for example after each CLI upgrade:
+
+```bash
+infino table staleness notes --output json --uri file://./data
+```
+
+```json
+{"current":true,"superfiles":1,"needing_rewrite":0,"awaiting_reanalysis":0,"bytes_to_rewrite":0,"unrepairable_columns":"","inconsistent_footers":""}
+```
+
+## Remove a table
+
+`table rm` removes the table and deletes its storage. `--keep-storage`
+unregisters it and leaves the files in place. It asks first on a terminal, and
+exits with code 3 if no table has that name:
+
+```bash
+infino table rm notes --yes --uri file://./data
+```
+
+```
+dropped table `notes`
+```
