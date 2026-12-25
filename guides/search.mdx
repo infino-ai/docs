@@ -283,9 +283,11 @@ LIMIT 10 OFFSET 10;
 
 ## Limitations
 
-- **Vector search is approximate (IVF).** It trades exactness for speed. Probe width
-  and rerank budget are calibrated by the engine per table and per `k`; there are no
-  tuning knobs to set.
+- **Vector search is approximate.** It trades exactness for speed. Probe width and
+  rerank budget are calibrated by the engine per table and per `k` against a recall
+  target, so there are no per-query knobs. The recall target and the serving mode
+  (`ivf` by default, or the in-memory `hnsw_ivf` and `flat_ivf`) are set in the engine's
+  config: see [Indexing](/guides/indexing).
 - **Bring your own embeddings.** Embed queries with the same model and dimension you
   indexed with.
 - **The `filter` option exists on vector search only**, and takes a text predicate over an
