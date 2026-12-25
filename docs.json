@@ -72,6 +72,7 @@
               "guides/embeddings",
               "guides/indexing",
               "guides/search",
+              "guides/embedded-search",
               "guides/hybrid-search-on-parquet",
               "guides/sql-analytics-with-search",
               "guides/hybrid-rag-over-documents",
