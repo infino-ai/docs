@@ -26,8 +26,37 @@ sit in the same bucket as the documents: connect to an `s3://` URI instead of a 
 path and nothing else in this guide changes. There is no separate database to load the
 chunks into and no second service for keyword search.
 
-What the index does not do is read PDFs. Text extraction, and OCR for scanned pages, is a
-step you run first. For a large archive it is the slow step, so run it as its own batch
+The chunk text is stored on the same row as its embedding, so the table is the chunk store
+as well as the index. You do not need a second place to keep chunks and look them up by id
+after retrieval. This guide runs on a local directory. To keep the index in a bucket
+instead, replace its connect call with one that passes credentials and a local cache
+directory:
+
+```python Python icon="python"
+import infino
+
+db = infino.connect(
+    "s3://your-bucket/rag-index",
+    storage_options={
+        "aws_access_key_id": "...",
+        "aws_secret_access_key": "...",
+        "aws_region": "us-east-1",
+    },
+    cache_dir="/var/cache/infino",  # keep fetched index bytes on local disk
+    validate=True,  # fail here on bad credentials, not on the first query
+)
+```
+
+Omit the keys to use the machine's own cloud identity. `gs://` and `az://` work the same
+way (see [Connect and storage](/guides/storage) for their keys). Without `cache_dir` every
+cold read goes to the bucket. The first query from a fresh process still pays object-store
+round trips, hundreds of milliseconds, and later queries read from the cache. A
+long-running service pays that once. A function that scales to zero pays it on every cold
+start.
+
+What the index does not do is read PDFs. If the source documents sit in a bucket, the
+extraction job reads them from there with the client you already use. Text extraction, and
+OCR for scanned pages, is a step you run first. For a large archive it is the slow step, so run it as its own batch
 job and index what it produces. The loader below reads Markdown directly and extracts the
 text layer of a PDF with `pypdf`.
 
@@ -229,10 +258,11 @@ everything.
 def retrieve_in(question: str, folder: str, k: int = 5):
     vec = ",".join(str(x) for x in embed(question))
     text = question.replace("'", "''")  # a question can contain an apostrophe
+    group = folder.replace("'", "''")  # escape the filter too, it may come from a user
     return db.query_sql(f"""
         SELECT chunk_id, doc_path, section, body, score
         FROM hybrid_search('chunks', 'body', '{text}', 'embedding', '{vec}', {k})
-        WHERE doc_path LIKE '{folder}/%'
+        WHERE doc_path LIKE '{group}/%'
         ORDER BY score DESC
     """).to_pylist()
 
@@ -322,6 +352,29 @@ folder at a time rather than a chunk at a time. `optimize()` is where maintenanc
 it merges small files and folds newly written vectors into the table-wide vector index.
 No compaction runs in the background inside your process, so call it after a batch of
 changes or on a schedule.
+
+When a document is retired, delete its chunks and append nothing:
+
+```python Python icon="python"
+stats = table.delete("doc_path = 'runbooks/payments.md'")  # the runbook was retired
+print(stats.matched, stats.n_tombstoned)
+print([h["chunk_id"] for h in retrieve("ERR-4012", 3)])
+```
+
+```text
+2 2
+['handbook/onboarding.md#1', 'handbook/onboarding.md#0', 'policies/security.md#1']
+```
+
+A delete does not rewrite the Parquet files. It records tombstones for the matched rows,
+and every search and SQL query through Infino skips them from that commit on. A tool that
+reads the files directly as plain Parquet still sees the deleted rows (see
+[Open format](/guides/parquet-interop)), so query through Infino for the live view.
+
+`reindex` above is two commits, a delete and then an append. A query that runs between
+them finds no chunks for that document. For a document that must never disappear from
+results, append the new chunks under a new `doc_path` or version column first, then delete
+the old ones.
 
 ## Scaling to a larger archive
 
