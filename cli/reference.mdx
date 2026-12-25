@@ -214,7 +214,7 @@ repeatable.
 
 | Flag | Meaning |
 | --- | --- |
-| `--fts <COL[:ANALYZER]>` | Full-text (BM25) index. The column must be `large_utf8`. Analyzers: `standard` (default), `keyword` (the whole value as one token, case kept), `pattern`, `split_by_non_alpha` (splits on anything but letters; suits logs and identifiers), `json_path` (a column of JSON documents, searchable by path). |
+| `--fts <COL[:ANALYZER]>` | Full-text (BM25) index. The column must be `large_utf8`; `--from-parquet` and Parquet inserts convert `string` columns to it automatically. Analyzers: `standard` (default), `keyword` (the whole value as one token, case kept), `pattern`, `split_by_non_alpha` (splits on anything but letters; suits logs and identifiers), `json_path` (a column of JSON documents, searchable by path). |
 | `--fts-option <COL:KEY=VALUE>` | An option on a column declared with `--fts`: `stopwords=none\|english`, `stemmer=none\|english`, `positions=true\|false` (needed for phrase queries), `stored=true\|false` (`false` indexes the text without storing it), `bm25=K1,B`. One option per flag. |
 | `--vector <COL:DIM:METRIC>` | Vector index. `DIM` matches the column's length, 16 to 4096. `METRIC` is `cosine`, `l2sq` (alias `l2`), or `negdot` (alias `dot`). The number of IVF centroids is derived from the data. |
 | `--range <COL>` | Range index on an integer, float, date, or timestamp column. |
