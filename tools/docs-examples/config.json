@@ -41,6 +41,14 @@
       "mode": "typecheck-python"
     },
     {
+      "page": "guides/embedded-search.mdx",
+      "mode": "run-python"
+    },
+    {
+      "page": "guides/embedded-search.mdx",
+      "mode": "typecheck-python"
+    },
+    {
       "page": "guides/hybrid-search-on-parquet.mdx",
       "mode": "typecheck-python"
     },

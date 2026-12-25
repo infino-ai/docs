@@ -1,0 +1,358 @@
+---
+title: "Embedded search in your app: BM25, vector, and SQL with no server"
+icon: "cube"
+description: Add full-text, vector, and hybrid search to an application without running a search server. Infino runs in your process and keeps its indexes in Parquet files on local disk or object storage. A runnable walkthrough with real output.
+---
+
+To add full-text and vector search to an application without running a server, use a
+search library that runs inside your process and stores its indexes in files. Infino is
+an open-source retrieval library that does this: you `pip install infino`, open a
+directory (or an `s3://`, `gs://`, or `az://` prefix), and your own code runs BM25,
+vector, hybrid, and SQL queries against tables it keeps there as Parquet files. There is
+no service to deploy, no port to open, and no cluster to size.
+
+The steps, each shown below with runnable code and its real output:
+
+1. Open a storage root: a local directory for this walkthrough.
+2. Create a table with a BM25 index on the text and a vector index on the embedding.
+3. Append rows. Indexing happens as the rows are written.
+4. Search with `bm25_search`, `vector_search`, `hybrid_search`, or SQL.
+5. Keep the index current with `append`, `update`, and `delete`.
+6. Reopen the table from a new connection, and read its files as plain Parquet.
+
+The example is the help center of a small notes app: eight articles your app needs to
+search by exact error code, by meaning, and by section. Run the blocks in order in one
+Python session, starting from an empty directory. Nothing needs an account, a key, or a
+network connection.
+
+```bash
+pip install infino
+```
+
+## Can I add full-text and vector search to an app without running a server?
+
+Yes. Infino is a library, so the engine, including its SQL engine, runs in the process
+that calls it. A connection points at a storage root, and every table lives under it:
+
+```python
+import infino
+import pyarrow as pa
+
+db = infino.connect("./app-search")
+```
+
+A table is a schema plus an index spec. Here `body` gets a BM25 index for keyword
+search, `slug` gets one so rows can be matched by id, and `embedding` gets a vector
+index. `section` is a plain column for filtering in SQL:
+
+```python
+schema = pa.schema([
+    pa.field("slug", pa.large_utf8(), nullable=False),
+    pa.field("section", pa.large_utf8(), nullable=False),
+    pa.field("body", pa.large_utf8(), nullable=False),
+    pa.field("embedding", pa.list_(pa.float32(), 16), nullable=False),
+])
+
+articles = db.create_table(
+    "articles", schema,
+    infino.IndexSpec().fts("slug").fts("body").vector("embedding", 16, "cosine"),
+)
+```
+
+Infino is bring-your-own-embeddings: you compute vectors with any model and the engine
+indexes them. So this page runs on its own, `embed` stands in for a real model. It counts
+words from four topics (billing, account, data, sharing) into a 16-dimension vector.
+Replace it with your model's encode call and set the dimension to match (the
+[embeddings guide](/guides/embeddings) covers dimension and metric rules):
+
+```python
+TOPICS = [
+    ["refund", "reimburse", "charge", "card", "billing", "invoice"],
+    ["password", "sign in", "log in", "email", "account", "session"],
+    ["export", "download", "csv"],
+    ["share", "invite", "teammate"],
+]
+
+def embed(text):
+    t = text.lower()
+    v = [0.0] * 16
+    for i, words in enumerate(TOPICS):
+        v[i] = float(sum(word in t for word in words))
+    v[15] = 0.1  # keeps every vector non-zero
+    return v
+```
+
+Append the articles. One `append` is one atomic commit, and the rows are indexed and
+searchable when the call returns:
+
+```python
+rows = [
+    ("refunds", "billing", "Refunds go back to the card you paid with within 10 days."),
+    ("update-card", "billing", "Change the card we charge under Settings, then Billing."),
+    ("invoices", "billing", "Download a PDF invoice for any past charge."),
+    ("reset-password", "account", "Use the Forgot password link on the sign in page."),
+    ("change-email", "account", "Change the email you log in with under Settings, then Account."),
+    ("error-e1042", "account", "Error E1042 means your session expired. Sign in again."),
+    ("export-csv", "data", "Export every note as a CSV file from Settings, then Export."),
+    ("invite", "sharing", "Invite a teammate to a notebook from the Share menu."),
+]
+articles.append([
+    {"slug": slug, "section": section, "body": body, "embedding": embed(body)}
+    for slug, section, body in rows
+])
+```
+
+## Search by keyword, by meaning, or both
+
+BM25 finds exact tokens, which is what an error code or a product name needs. Its score
+is a relevance score, higher is better:
+
+```python
+def show(hits):
+    for row in hits.to_pylist():
+        print(f"{row['score']:.4f}  {row['slug']}")
+
+show(articles.bm25_search("body", "E1042", 3, projection=["slug", "score"]))
+```
+
+```text
+0.8492  error-e1042
+```
+
+A question worded differently from the articles shares no tokens with them, so BM25
+returns nothing. Vector search matches on the embedding instead and returns the billing
+articles. Its score is a cosine distance, lower is closer:
+
+```python
+question = "can I get reimbursed"
+print(articles.bm25_search("body", question, 3).num_rows)
+show(articles.vector_search("embedding", embed(question), 3, projection=["slug", "score"]))
+```
+
+```text
+0
+0.0012  refunds
+0.0022  update-card
+0.1065  invoices
+```
+
+Real queries mix the two shapes. `hybrid_search` runs both and fuses the rankings with
+reciprocal rank fusion, so the article that matches the error code and the account topic
+ranks first, and other account articles follow:
+
+```python
+question = "E1042 after I log in"
+show(articles.hybrid_search("body", question, "embedding", embed(question), 3, projection=["slug", "score"]))
+```
+
+```text
+0.0325  error-e1042
+0.0323  reset-password
+0.0320  change-email
+```
+
+The [search guide](/guides/search) covers every argument of the three methods.
+
+### Filter and aggregate in SQL
+
+The search functions are also SQL table functions, and SQL runs in the same process. A
+`WHERE` on the searched table's own columns is applied inside the search, so it returns
+the top `k` among matching rows. Here a billing-flavored query is scoped to the account
+section, and both results come from that section:
+
+```python
+question = "refund for a charge"
+qvec = ",".join(str(x) for x in embed(question))
+hits = db.query_sql(f"""
+    SELECT slug, section, score
+    FROM hybrid_search('articles', 'body', '{question}', 'embedding', '{qvec}', 2)
+    WHERE section = 'account'
+    ORDER BY score DESC
+""")
+for row in hits.to_pylist():
+    print(row["section"], row["slug"])
+```
+
+```text
+account reset-password
+account error-e1042
+```
+
+That is how to scope search to one tenant, folder, or user in an app. Plain SQL works on
+the same table:
+
+```python
+counts = db.query_sql("""
+    SELECT section, COUNT(*) AS articles
+    FROM articles
+    GROUP BY section
+    ORDER BY articles DESC, section
+""")
+for row in counts.to_pylist():
+    print(row["section"], row["articles"])
+```
+
+```text
+account 3
+billing 3
+data 1
+sharing 1
+```
+
+The [SQL analytics guide](/guides/sql-analytics-with-search) shows joins, `GROUP BY`,
+and window functions over search results.
+
+## How do I keep the index up to date?
+
+New rows are searchable as soon as `append` returns. There is no separate indexing job
+or refresh call:
+
+```python
+new = "Error E2001 means the export is too large. Export one notebook at a time."
+articles.append([
+    {"slug": "error-e2001", "section": "data", "body": new, "embedding": embed(new)},
+])
+show(articles.bm25_search("body", "E2001", 3, projection=["slug", "score"]))
+```
+
+```text
+0.7569  error-e2001
+```
+
+When an article changes, `update` replaces the rows matching a SQL predicate with the
+new rows, one for one. It replaces the whole row, so pass every column, including a
+fresh embedding. `delete` removes rows by predicate:
+
+```python
+body = "Refunds go back to the card you paid with within 5 days."
+articles.update("slug = 'refunds'", [
+    {"slug": "refunds", "section": "billing", "body": body, "embedding": embed(body)},
+])
+articles.delete("slug = 'invite'")
+
+for row in articles.bm25_search("body", "refunds days", 1, projection=["body"]).to_pylist():
+    print(row["body"])
+print(articles.count("body", "teammate"))
+```
+
+```text
+Refunds go back to the card you paid with within 5 days.
+0
+```
+
+Updates and deletes are written as tombstones rather than rewriting files in place.
+Run `articles.optimize()` from time to time, after bulk changes or on a schedule, to
+merge the small files that frequent writes leave behind. The [tables guide](/guides/tables) covers
+`optimize`, `gc`, and schema changes. `update` and `delete` need durable storage (a
+path or an object-storage URI), not `memory://`.
+
+## Where does the data live?
+
+In the directory you connected to. Nothing is held only in memory, so a new connection,
+a restarted process, or a second process on the same machine opens the table where the
+last one left it:
+
+```python
+reopened = infino.connect("./app-search").open_table("articles")
+print(reopened.count("body", "settings"))
+```
+
+```text
+3
+```
+
+The files under `./app-search` are standard Apache Parquet with the BM25 and vector
+indexes stored inside them, so any Parquet reader opens them. A plain read sees the
+scalar and text columns. The embedding column is held inside the vector index rather
+than stored a second time:
+
+```python
+from pathlib import Path
+import pyarrow.parquet as pq
+
+files = sorted(Path("./app-search").rglob("*.sf.parquet"))
+print(pq.read_table(files[0]).column_names)
+```
+
+```text
+['_id', 'slug', 'section', 'body']
+```
+
+A raw Parquet read does not apply updates or deletes. Query through Infino for the
+current rows. The [Parquet interop guide](/guides/parquet-interop) covers reading the
+files with other tools.
+
+### Move the same code to object storage
+
+To keep the data in a bucket instead of on local disk, change the connect string, for
+example `infino.connect("s3://bucket/prefix")`. Google Cloud Storage (`gs://`) and Azure
+Blob (`az://`) work the same way. Credentials go in `storage_options`, and setting
+`cache_dir` keeps hot data on local disk so repeated queries do not go back to the
+bucket. The [storage guide](/guides/storage) shows the full connect call for each
+backend. Every other line on this page stays the same.
+
+## When Infino is not the right fit
+
+- **You need a database that other programs connect to over the network.** The engine
+  has no SQL wire protocol, so a Postgres or JDBC client cannot attach to it. You call it
+  from your own code in Python, Node.js, or Rust, or you reach it over HTTPS through
+  [Infino Cloud](/cloud).
+- **Your workload is constant row-level updates or multi-row transactions.** Infino is a
+  retrieval engine, not a transactional database. Keep those writes in your OLTP
+  database and index what you search over in Infino.
+- **Many writers update one table at the same moment.** Appends can run concurrently and
+  publish one at a time, but an update, delete, or schema change takes the table to
+  itself. A write that keeps losing raises a conflict error that is safe to retry.
+- **Every query is a first query against a cold bucket.** On object storage, the first
+  query to touch a file pays a round trip of typically hundreds of milliseconds. On local
+  disk, or once bytes are cached, that cost goes away.
+- **You ship on Windows.** There are no Windows builds today. Use WSL2, or use
+  [Infino Cloud](/cloud).
+
+[Tradeoffs](/tradeoffs) explains why each of these exists.
+
+## Common questions
+
+### Is there a SQLite-style option for full-text and vector search?
+
+Infino fills that role for search: a library you install into your app, with its data in
+files you choose the location of. One table carries BM25, vector, and hybrid search plus
+SQL through Apache DataFusion, all running in your process. The difference from a
+single-file database is that a table is a directory of Parquet files, which can live on
+local disk or in an object-storage bucket.
+
+### Does Infino need a server or a background process?
+
+No. Indexing happens inside `append`, and queries run in the process that calls them.
+Nothing listens on a port. If you want search behind a network API, wrap the library in
+your own service, or use [Infino Cloud](/cloud), which serves the same operations over
+HTTPS.
+
+### Which embedding model should I use?
+
+Any model that produces fixed-length float vectors. Infino stores and indexes the vectors
+you give it and does not call a model itself. Embed queries with the same model and
+dimension you indexed with. The [embeddings guide](/guides/embeddings) covers the rules.
+
+### Can I use it from Node.js or Rust?
+
+Yes. The same tables, searches, and SQL are available from `npm install @infino-ai/infino`
+and `cargo add infino`. The [quickstart](/quickstart) shows each step in all three
+languages.
+
+### How do I test code that uses it?
+
+Connect to `memory://` for an in-process, throwaway store that needs no cleanup. It
+supports creating tables, appending, and searching. Use a temporary directory instead
+when the test calls `update` or `delete`, which need durable storage.
+
+### Can several processes read the same table?
+
+Yes. Readers open a snapshot of the table and are not blocked by writers, so a web
+process and a background worker can share one storage root. Writes to a single table are
+coordinated, as described in the [tables guide](/guides/tables).
+
+### Is Infino open source?
+
+Yes. The engine is Apache-2.0 licensed and
+[developed on GitHub](https://github.com/infino-ai/infino).
