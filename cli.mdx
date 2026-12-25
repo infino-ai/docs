@@ -173,7 +173,7 @@ at the top level, since those are what a session mostly runs.
 
 | Command | Description |
 | --- | --- |
-| `table create` | Create a table and load initial rows; declare `--fts` / `--vector` indexes |
+| `table create` | Create a table and load initial rows; declare indexes with `--fts` (optionally `COL:ANALYZER`) / `--fts-option` / `--vector` / `--range` / `--json-paths`, or the schema's `index:` section |
 | `table ls` / `table describe` | List tables / show a table's schema |
 | `table rm` | Remove a table and reclaim its storage (`--keep-storage` leaves the bytes) |
 | `table optimize` | Compact a table |
@@ -198,7 +198,8 @@ will be removed in a later release.
 
 Run `infino <command> --help` for the full flags. Every row-returning command
 takes `--output table` (default), `json`, or `csv`. `json` writes one JSON object per
-line, not a single array.
+line, not a single array. `--expand-json` with `--output json` writes string
+values that hold JSON as nested JSON.
 
 ## Vector search
 
