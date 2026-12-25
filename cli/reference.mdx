@@ -1,0 +1,345 @@
+---
+title: "infino CLI command reference"
+sidebarTitle: "Command reference"
+icon: "book"
+description: Every infino CLI command and flag, the global options and environment variables, the YAML schema file with its index section, and the supported column types.
+---
+
+Run `infino <command> --help` for the same information in your terminal.
+
+## Global options
+
+These work with every command, before or after it.
+
+| Option | Environment variable | Meaning |
+| --- | --- | --- |
+| `--uri <URI>` | `INFINO_URI` | Where the tables live: `memory://`, `file://<path>`, `s3://<bucket>/<prefix>`, `gs://<bucket>/<prefix>`, `az://<container>/<prefix>`, or an Infino Cloud `https://<host>/<database>`. |
+| `--storage-option KEY=VALUE` | | Storage credential or setting, repeatable. Keys are `object_store` config names such as `aws_region`. See [Connect](/cli#connect). |
+| `--api-key <KEY>` | `INFINO_API_KEY` | Infino Cloud API key. Ignored by local backends. |
+| `--profile <NAME>` | `INFINO_PROFILE` | Saved profile to use (see `login`). |
+| `--validate` | | Probe the storage at connect, so bad credentials fail at once rather than on the first query. |
+| `--output table\|json\|csv` | | Format for commands that return rows. `json` is one object per line. Default `table`. |
+| `--expand-json` | | With `--output json`, write string values that hold JSON documents as nested JSON. |
+| `-y`, `--yes` | | Skip the confirmation on commands that remove or replace data. |
+| `--batch-size-mb <N>` | | Ingest window in MiB: rows are streamed and committed in windows of about this size. Default 256; capped at 100 against Infino Cloud. |
+| `--cache-dir <DIR>` | `INFINO_CACHE_DIR` | Local disk cache for durable backends. Defaults to a directory under the system temp dir. |
+| `--no-disk-cache` | | Hold read files in memory instead of caching them on disk. For short queries on small data. |
+| `--cache-budget-mb <N>` | | Disk cache budget per table, in MiB. |
+| `-V`, `--version` | | Print the version. |
+
+`RUST_LOG` sets the log level, for example
+`RUST_LOG=debug,object_store=trace` to see the storage requests.
+
+## Tables
+
+### table create
+
+Create a table and load its first rows. A table is durable only after its first
+commit, so `table create` always loads data.
+
+```
+infino table create <NAME> --from-parquet <INPUT>... [index flags]
+infino table create <NAME> --schema <YAML> --file <INPUT>... [--format ndjson|parquet] [index flags]
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--from-parquet <INPUT>...` | Take the schema from the first Parquet file and load the rows. Each input is a file, a directory (every `*.parquet` inside), or a quoted glob. Repeatable. |
+| `--schema <YAML>` | Schema file. See [Schema file](#schema-file). Use with `--file`. |
+| `--file <INPUT>...` | Rows to load with `--schema`. `-` or no `--file` reads NDJSON from stdin. |
+| `--format ndjson\|parquet` | Encoding of `--file`. Default `ndjson`. |
+
+Plus the [index flags](#index-flags). Prints `created table <NAME> with <N> rows`.
+
+### table ls
+
+List the tables at `--uri`. Prints one name per line, or `(no tables)`.
+
+### table describe
+
+`infino table describe <TABLE>` prints each column and its type.
+
+### table rm
+
+`infino table rm <TABLE> [--keep-storage]` removes a table and deletes its
+storage. `--keep-storage` unregisters it and leaves the files. Exits with code
+3 if there is no such table. Asks first on a terminal.
+
+### table optimize
+
+`infino table optimize <TABLE>` compacts small and mostly-deleted files.
+
+| Flag | Meaning |
+| --- | --- |
+| `--max-merge-input-mb <N>` | Cap on the raw input bytes one merge packs, in MB. Not a memory bound. Alias `--max-memory-mb`. |
+| `--min-fill-percent <P>` | Only compact files below this fill percent, 0 to 100. |
+| `--target-superfile-size-mb <S>` | Target merged file size, in MB. |
+
+### table gc
+
+`infino table gc <TABLE> [--older-than-secs <S>]` deletes storage objects no
+version of the table uses. Objects newer than `--older-than-secs` (default `0`)
+are skipped. Needs durable storage. Asks first on a terminal.
+
+### table staleness
+
+`infino table staleness <TABLE>` reports whether any full-text index was
+written by an older engine and what a reindex would cost. Writes nothing. Needs
+durable storage. See [Maintain tables](/cli/maintenance#check-indexes-after-an-engine-upgrade).
+
+### table reindex
+
+`infino table reindex <TABLE>` repairs full-text indexes an older engine wrote.
+
+| Flag | Meaning |
+| --- | --- |
+| `--mode auto\|rewrite\|reanalyze` | `auto` (default): the cheapest repair per file. `rewrite`: layout only. `reanalyze`: rebuild terms from stored text. |
+| `--plan` | List the files that would be repaired, and how, without changing anything. |
+| `--stale-seal-timeout-ms <MS>` | Take over another run's claim on a file once it is this old. Defaults to the table's compaction setting. |
+
+## Rows
+
+### row insert
+
+`infino row insert <TABLE> --file <INPUT>... [--format parquet|ndjson]`
+appends rows. Each input is a file, a directory, or a quoted glob. `-` or no
+`--file` reads NDJSON from stdin. `--format` defaults to `parquet`. Prints
+`ingested <N> rows into <TABLE>`.
+
+### row update
+
+`infino row update <TABLE> --where <PREDICATE> --set-file <FILE> [--set-format ndjson|parquet]`
+replaces the rows a SQL predicate matches with the rows in the file, which must
+hold as many rows as the predicate matches. `--set-format` defaults to
+`ndjson`. Asks first on a terminal.
+
+### row delete
+
+`infino row delete <TABLE> --where <PREDICATE>` deletes the rows a SQL
+predicate matches. Asks first on a terminal.
+
+Both print `matched <N>, tombstoned <N>, not found <N>`.
+
+## Search and query
+
+All search commands take `<TABLE>` first. `-k` defaults to 10. `--fields`
+names the columns to return, comma-separated; without it a search returns
+`_id` and `score` only. `--mode or|and` sets whether a multi-word query must
+match any word (`or`, the default) or all of them.
+
+| Command | Arguments | Flags |
+| --- | --- | --- |
+| `bm25-search` | `<TABLE> <COLUMN> <QUERY>` | `-k`, `--mode`, `--fields` |
+| `vector-search` | `<TABLE> <COLUMN>` | `--vector-file <FILE\|->` (required), `-k`, `--fields`, `--filter-column` with `--filter-query`, `--filter-mode` |
+| `hybrid-search` | `<TABLE> <TEXT_COLUMN> <TEXT_QUERY> <VECTOR_COLUMN>` | `--vector-file <FILE\|->` (required), `-k`, `--mode`, `--fields` |
+| `token-match` | `<TABLE> <COLUMN> <QUERY>` | `--mode`, `--fields`. Unranked. |
+| `exact-match` | `<TABLE> <COLUMN> <VALUE>` | `--fields`. Unranked; whole-value match. |
+| `count` | `<TABLE> <COLUMN> <QUERY>` | `--mode`. Prints a number. |
+| `query` | `<SQL>` | Runs SQL, including the `bm25_search`, `vector_search`, and `hybrid_search` table functions. Read-only. |
+
+A query vector file holds a JSON array of numbers, such as `[0.1, 0.2, ...]`.
+On a column indexed with the `json_path` analyzer, a dotted column name such as
+`doc.user.country` searches one field of the documents. `bm25-search` and
+`hybrid-search` scores are higher for better matches; a `vector-search` score
+is a distance, lower for closer matches. See the [SQL reference](/sql-reference)
+for the SQL forms.
+
+## Infino Cloud
+
+These need an Infino Cloud `https://` URI. See [Load into Infino
+Cloud](/cli/cloud-load).
+
+### database create
+
+`infino database create` provisions the database named in the URI. A no-op on
+local and object storage, where the catalog is created on first write.
+
+### load
+
+Start a server-side load:
+
+```
+infino load (--bucket <BUCKET> [--prefix <PREFIX>] | --prefix <PREFIX>) [flags]
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--bucket <BUCKET>` | Your bucket, on the same cloud as the service. |
+| `--prefix <PREFIX>` | Key prefix to read. Alone, a prefix in the database's own storage. |
+| `--table <TABLE>` | Table to load. Without it, one table per folder, and the answer carries a plan id. |
+| `--format <FORMAT>` | `parquet` (default), `orc`, `ndjson`, `csv`, `iceberg`, `delta`, `elasticsearch_snapshot`, or `auto`. |
+| `--fts <COL[:ANALYZER]>` | Full-text index to build, repeatable. Every text column when unset. |
+| `--no-fts` | Build no full-text index. |
+| `--embed <COL:SRC1,SRC2>` | Embedding column to build from text columns. |
+| `--no-embed` | Build no embedding column. |
+| `--json-mode promote\|paths` | How a column of JSON documents is stored. |
+| `--if-exists refuse\|append\|replace` | What happens when the table exists. `replace` asks first on a terminal. |
+| `--dry-run` | Make every check and write nothing. |
+
+Then follow it:
+
+| Command | Meaning |
+| --- | --- |
+| `load status <TABLE>` | State, request, progress, and usage of a table's load. |
+| `load cancel <TABLE>` | Stop a running load, or clear the record of an ended one. Written rows stay. |
+| `load plan-status <PLAN>` | Progress of a load that named no table, and the tables it found. |
+
+Every `load` answer is printed as the service's JSON.
+
+### sync
+
+`infino sync <TABLE> [--dry-run]` brings a table loaded with sync back in line
+with its source now. `--dry-run` reports the files that changed and applies
+nothing.
+
+## Profiles
+
+| Command | Meaning |
+| --- | --- |
+| `login [--profile <NAME>] [--uri <URI>]` | Save an API key to a profile. Reads the key from a hidden prompt, or from stdin when piped; never from `--api-key` or `INFINO_API_KEY`. With an `https://` URI the key is checked first and the URI saved as the profile's default. |
+| `logout [--profile <NAME>]` | Remove a profile and its key. |
+| `whoami` | Show the profile, where the key came from (`flag`, `env`, or `profile`), the masked key, and the URI. `--output json` for a script. |
+
+## Agent skills
+
+| Command | Meaning |
+| --- | --- |
+| `skills install [--dir <DIR>]` | Write the bundled skill files. Default `~/.claude/skills`. |
+| `skills status [--dir <DIR>]` | Report which skill files are present. |
+
+## Index flags
+
+`table create` takes these flags, with either schema source. Each is
+repeatable.
+
+| Flag | Meaning |
+| --- | --- |
+| `--fts <COL[:ANALYZER]>` | Full-text (BM25) index. The column must be `large_utf8`; `--from-parquet` and Parquet inserts convert `string` columns to it automatically. Analyzers: `standard` (default), `keyword` (the whole value as one token, case kept), `pattern`, `split_by_non_alpha` (splits on anything but letters; suits logs and identifiers), `json_path` (a column of JSON documents, searchable by path). |
+| `--fts-option <COL:KEY=VALUE>` | An option on a column declared with `--fts`: `stopwords=none\|english`, `stemmer=none\|english`, `positions=true\|false` (needed for phrase queries), `stored=true\|false` (`false` indexes the text without storing it), `bm25=K1,B`. One option per flag. |
+| `--vector <COL:DIM:METRIC>` | Vector index. `DIM` matches the column's length, 16 to 4096. `METRIC` is `cosine`, `l2sq` (alias `l2`), or `negdot` (alias `dot`). The number of IVF centroids is derived from the data. |
+| `--range <COL>` | Range index on an integer, float, date, or timestamp column. |
+| `--json-paths <COL[:CAP]>` | Store a JSON column's paths as typed columns, at most `CAP` per file (default 1024, 1 to 16384), so `json_get_int(doc, 'a')` reads a stored value. |
+
+## Schema file
+
+`--schema` takes a YAML file in one of two forms. The short form is a list of
+columns:
+
+```yaml
+- { name: id, type: int64 }
+- { name: body, type: large_utf8 }
+- { name: lang, type: utf8, nullable: true }
+```
+
+The long form puts the columns under `columns:` and adds an `index:` section,
+the same indexes the flags declare:
+
+```yaml schema.yaml
+columns:
+  - { name: id, type: int64 }
+  - { name: body, type: large_utf8 }
+  - { name: host, type: large_utf8 }
+  - { name: doc, type: large_utf8 }
+  - { name: price, type: float64 }
+  - { name: lang, type: utf8, nullable: true }
+  - { name: embedding, type: "fixed_size_list<float32,16>" }
+index:
+  fts:
+    - column: body
+      stopwords: english
+      stemmer: english
+      positions: true
+      bm25: { k1: 1.2, b: 0.75 }
+    - { column: host, analyzer: keyword }
+    - { column: doc, analyzer: json_path }
+  vector:
+    - { column: embedding, dim: 16, metric: cosine }
+  range: [price]
+  json_paths:
+    - { column: doc, cap: 1024 }
+```
+
+```json rows.ndjson
+{"id": 1, "body": "Searching stored documents", "host": "api-1", "doc": "{\"answer\": {\"comment\": \"slow\"}, \"a\": 2}", "price": 9.5, "lang": "en", "embedding": [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]}
+{"id": 2, "body": "A second row", "host": "api-2", "doc": "{\"answer\": {\"comment\": \"fast\"}, \"a\": 1}", "price": 20.0, "lang": null, "embedding": [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]}
+```
+
+```bash
+infino table create items --schema schema.yaml --file rows.ndjson --uri file://./data
+infino query "SELECT id FROM items WHERE json_get_int(doc, 'a') > 1" --uri file://./data
+```
+
+```
+created table `items` with 2 rows
++----+
+| id |
++----+
+| 1  |
++----+
+```
+
+In `index:`:
+
+- `fts` entries are a bare column name or a map with `column` and any of
+  `analyzer`, `stopwords`, `stemmer`, `positions`, `stored`, and `bm25` (a map
+  of `k1` and `b`).
+- `vector` entries are maps of `column`, `dim`, and `metric`.
+- `range` is a list of column names.
+- `json_paths` entries are a bare column name or a map with `column` and `cap`.
+
+Index flags on the command line add to the `index:` section. A column declared
+for the same index in both is refused:
+
+```
+Error: column `body` is declared twice for the fts index; declare it once, either as a flag or in the --schema `index:` section
+```
+
+## Column types
+
+| Type | Notes |
+| --- | --- |
+| `int8` `int16` `int32` `int64` | `int` is an alias for `int64`. |
+| `uint8` `uint16` `uint32` `uint64` | |
+| `float32` `float64` | `float` and `double` are aliases. |
+| `utf8` | Short strings. `string` and `str` are aliases. |
+| `large_utf8` | Text. Required for a full-text (`--fts`) column. |
+| `bool` | `boolean` is an alias. |
+| `date32` | Days since the Unix epoch. |
+| `fixed_size_list<float32,N>` | A vector of dimension `N`, for `--vector`. |
+
+Add `nullable: true` to a column that may be missing or `null`. Columns are
+not nullable by default.
+
+## Config file
+
+`login` writes profiles to `$XDG_CONFIG_HOME/infino/config.toml`, or
+`~/.config/infino/config.toml`, on every OS, with mode 0600:
+
+```toml
+default_profile = "default"
+
+[profiles.default]
+api_key = "inf_..."
+uri = "https://api.platform.infino.ws/my-app"
+
+[profiles.staging]
+api_key = "inf_..."
+```
+
+## Renamed commands
+
+Before 0.6.0 the commands were flat. The old names still parse and print their
+replacement instead of running:
+
+| Old | New |
+| --- | --- |
+| `tables` | `table ls` |
+| `create-table` | `table create` |
+| `drop-table` | `table rm` |
+| `describe` | `table describe` |
+| `ingest` | `row insert` |
+| `update` | `row update` |
+| `delete` | `row delete` |
+| `gc` | `table gc` |
+| `optimize` | `table optimize` |
+| `create-database` | `database create` |

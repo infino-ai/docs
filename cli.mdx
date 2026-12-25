@@ -1,18 +1,41 @@
 ---
-title: "Infino CLI: create tables, ingest, and search"
+title: "Infino CLI: search Parquet and object storage from your terminal"
+sidebarTitle: "Overview"
 icon: "terminal"
-description: The infino command-line interface — create tables, ingest data, and run BM25, vector, and SQL search from your terminal or a coding agent.
+description: The infino command-line interface. Install it, connect to local disk, S3, GCS, Azure, or Infino Cloud, and create tables and run BM25, vector, hybrid, and SQL search from your terminal or a coding agent.
 ---
 
-`infino` is the command-line interface to the retrieval engine: SQL, full-text
-(BM25), and vector search over a single copy of your data on object storage, run
-straight from your terminal — or driven by a coding agent. It wraps the same
-engine as the [Python, Node, and Rust SDKs](/quickstart); there's nothing extra
-to run.
+`infino` is the command-line interface to the Infino retrieval engine: SQL,
+full-text (BM25), vector, and hybrid search over one copy of your data on local
+disk or object storage. It runs the same engine as the [Python, Node, and Rust
+SDKs](/quickstart) inside a single binary, so there is no server to start. Point
+it at a directory or a bucket and query.
+
+<CardGroup cols={2}>
+  <Card title="Search Parquet files" icon="magnifying-glass" href="/cli/search-parquet">
+    Turn Parquet into a table with BM25 and vector indexes, then search it and
+    query it with SQL.
+  </Card>
+  <Card title="Search events and logs" icon="list" href="/cli/events">
+    NDJSON events with exact-match fields and JSON payloads you can search by
+    path.
+  </Card>
+  <Card title="Load into Infino Cloud" icon="cloud-arrow-up" href="/cli/cloud-load">
+    Have the service load a bucket server-side, then keep it in sync.
+  </Card>
+  <Card title="Scripting and agents" icon="robot" href="/cli/scripting">
+    JSON output, stable exit codes, CI, and agent skills.
+  </Card>
+</CardGroup>
 
 ## Install
 
 <CodeGroup>
+
+```bash shell
+curl --proto '=https' --tlsv1.2 -LsSf \
+  https://github.com/infino-ai/infino-cli/releases/latest/download/infino-cli-installer.sh | sh
+```
 
 ```bash Homebrew
 brew install infino-ai/tap/infino-cli
@@ -26,74 +49,19 @@ npm install -g @infino-ai/infino-cli   # or run once with: npx @infino-ai/infino
 cargo install infino-cli
 ```
 
-```bash shell
-curl --proto '=https' --tlsv1.2 -LsSf \
-  https://github.com/infino-ai/infino-cli/releases/latest/download/infino-cli-installer.sh | sh
-```
-
 </CodeGroup>
 
-All install the `infino` binary. Check it landed:
+Each installs the `infino` binary on macOS and Linux. Check that it landed:
 
 ```bash
-infino --version   # prints the installed CLI version
+infino --version
 ```
 
 <Note>
 On npm 11 and later the install prints a warning that it blocked a
 `postinstall` script. That is expected and the install is fine: the platform
-binary is fetched on first run instead. If you would rather avoid the warning,
-use Homebrew or the shell installer.
-</Note>
-
-## Connect
-
-Every command targets a storage location with `--uri` (or the `INFINO_URI`
-environment variable):
-
-| `--uri` | Storage |
-| --- | --- |
-| `memory://` | in-process, ephemeral |
-| `file://<path>` | local disk |
-| `s3://<bucket>/<prefix>` | Amazon S3 (or S3-compatible: MinIO, Ceph, RustFS) |
-| `az://<container>/<prefix>` | Azure Blob |
-| `gs://<bucket>/<prefix>` | Google Cloud Storage |
-| `https://<host>/<database>` | [Infino Cloud](/cloud/quickstart) |
-
-Cloud credentials are passed explicitly with `--storage-option KEY=VALUE`
-(repeatable), keyed by object_store's config strings — the same `storage_options`
-map the [SDKs](/api-reference) take. Nothing is read from `AWS_*` / `AZURE_*`;
-omit them to use ambient cloud identity (IAM role / managed identity).
-
-```bash
-infino table ls --uri s3://my-bucket \
-  --storage-option aws_access_key_id=… \
-  --storage-option aws_secret_access_key=… \
-  --storage-option aws_region=us-east-1 \
-  --storage-option aws_endpoint=https://minio.internal:9000   # S3-compatible
-```
-
-Add `--validate` to any command to fail fast at connect on bad credentials or an
-unreachable endpoint, instead of on the first query.
-
-### Infino Cloud
-
-Point `--uri` at your `https://api.platform.infino.ws/<database>` URL and pass an
-API key with `--api-key` (or the `INFINO_API_KEY` environment variable). Every
-command is identical to local use — only the `--uri` changes. Provision the
-database once with `database create`:
-
-```bash
-export INFINO_API_KEY=inf_…
-infino database create --uri https://api.platform.infino.ws/my-app
-infino bm25-search docs body "object storage" -k 10 --uri https://api.platform.infino.ws/my-app
-```
-
-<Note>
-`--fields` names the columns to return, and it is worth passing on every search:
-without it a search returns `_id` and `score` only, never your text. It is
-optional everywhere, local or hosted. See the hosted [Quickstart](/cloud/quickstart)
-and [Authentication](/cloud/authentication).
+binary is fetched on first run instead. To avoid the warning, use Homebrew or
+the shell installer.
 </Note>
 
 ## Quickstart
@@ -122,8 +90,8 @@ the two input files first.
 </CodeGroup>
 
 The schema is a list of `{name, type}` columns (see [column
-types](#column-types)); a full-text index needs a `large_utf8` column. Each line
-of the `.ndjson` file is one row, keyed by column name.
+types](/cli/reference#column-types)); a full-text index needs a `large_utf8`
+column. Each line of the `.ndjson` file is one row, keyed by column name.
 
 ```bash
 # Create the table and load its first rows (body full-text indexed)
@@ -151,84 +119,129 @@ infino bm25-search docs body "object storage" -k 10 --fields _id,body --uri file
 infino query "SELECT id, body FROM docs LIMIT 10" --uri file://./data --output json
 ```
 
-### Column types
+From here, [Search Parquet files](/cli/search-parquet) adds vector and hybrid
+search, and the [command reference](/cli/reference) lists every command.
 
-Use these in a `--schema` YAML file. `nullable: true` is optional per column.
+## Connect
 
-| Type | Notes |
+Every command targets a storage location with `--uri`, or the `INFINO_URI`
+environment variable:
+
+| `--uri` | Storage |
 | --- | --- |
-| `int8` `int16` `int32` `int64` | `int` is an alias for `int64` |
-| `uint8` `uint16` `uint32` `uint64` | |
-| `float32` `float64` | `float` and `double` are aliases |
-| `utf8` | short strings; `string` and `str` are aliases |
-| `large_utf8` | text; **required for a full-text (`--fts`) column** |
-| `bool` | `boolean` is an alias |
-| `date32` | days since the Unix epoch |
-| `fixed_size_list<float32,N>` | a vector column of dimension `N`, for `--vector` |
+| `memory://` | In-process and ephemeral; gone when the command exits |
+| `file://<path>` | Local disk |
+| `s3://<bucket>/<prefix>` | Amazon S3, or an S3-compatible store such as MinIO, Ceph, or RustFS |
+| `gs://<bucket>/<prefix>` | Google Cloud Storage |
+| `az://<container>/<prefix>` | Azure Blob Storage |
+| `https://<host>/<database>` | [Infino Cloud](#infino-cloud) |
 
-## Commands
+With no credential flags, the CLI uses the machine's ambient cloud identity: an
+IAM instance role, a managed identity, or workload identity. To pass
+credentials, a region, or an endpoint explicitly, add `--storage-option
+KEY=VALUE`, repeated as needed. The keys are `object_store` config names, the
+same `storage_options` map the [SDKs](/guides/storage) take. The CLI never
+reads `AWS_*` or `AZURE_*` environment variables.
 
-Commands are grouped by what they act on. `query` and the search commands stay
-at the top level, since those are what a session mostly runs.
-
-| Command | Description |
+| Storage | Common keys |
 | --- | --- |
-| `table create` | Create a table and load initial rows; declare indexes with `--fts` (optionally `COL:ANALYZER`) / `--fts-option` / `--vector` / `--range` / `--json-paths`, or the schema's `index:` section |
-| `table ls` / `table describe` | List tables / show a table's schema |
-| `table rm` | Remove a table and reclaim its storage (`--keep-storage` leaves the bytes) |
-| `table optimize` | Compact a table |
-| `table gc` | Reclaim orphaned storage objects (requires durable storage). Pass `--older-than-secs`, for example `3600`, when anything may be writing to the table: the default of `0` applies no safety window |
-| `row insert` | Append rows from Parquet or NDJSON (file or stdin) |
-| `row update` / `row delete` | Change or remove rows matching a `--where` SQL predicate |
-| `database create` | Provision an [Infino Cloud](/cloud/quickstart) database (a no-op for local backends) |
-| `bm25-search` | Ranked keyword (BM25) search |
-| `vector-search` | Vector similarity (kNN) search |
-| `hybrid-search` | Hybrid BM25 + vector search, fused with reciprocal-rank fusion |
-| `token-match` / `exact-match` | Unranked token / exact-value match |
-| `count` | Count rows matching a keyword query, without fetching them |
-| `query` | Run SQL, including the `bm25_search()` / `vector_search()` table functions |
-| `skills install` | Install the bundled agent skills for Claude Code / Cursor |
-
-<Note>
-The commands were flat before 0.6.0 (`create-table`, `tables`, `ingest`, and so
-on). The old names still parse and report their replacement, so an existing
-script tells you what to change rather than failing with a generic error. They
-will be removed in a later release.
-</Note>
-
-Run `infino <command> --help` for the full flags. Every row-returning command
-takes `--output table` (default), `json`, or `csv`. `json` writes one JSON object per
-line, not a single array. `--expand-json` with `--output json` writes string
-values that hold JSON as nested JSON.
-
-## Vector search
-
-The CLI does not embed text — embed your query with your own model and pass the
-vector as a JSON array (or `-` for stdin):
+| S3 | `aws_access_key_id`, `aws_secret_access_key`, `aws_session_token`, `aws_region`, `aws_endpoint` (a non-AWS S3 service), `aws_allow_http` (`true` for a plain-HTTP endpoint) |
+| Azure | `azure_storage_account_name`, `azure_storage_account_key` |
+| GCS | `google_service_account` (a key file path) or `google_service_account_key` (the key JSON) |
 
 ```bash
-infino vector-search docs embedding --vector-file query.json -k 10 --uri file://./data
+infino table ls --uri s3://my-bucket/infino \
+  --storage-option aws_access_key_id=... \
+  --storage-option aws_secret_access_key=... \
+  --storage-option aws_region=us-east-1 \
+  --storage-option aws_endpoint=https://minio.internal:9000
 ```
 
-Declare the column as `fixed_size_list<float32,384>` in the schema and index it
-when you create the table: `--vector embedding:384:cosine`
-(`column:dim:metric`). Pass `--fields` here too, or results come back as `_id`
-and `score` alone.
+A custom `aws_endpoint` switches to path-style addressing, which most
+S3-compatible servers expect.
 
-## Agent skills
-
-`infino skills install` writes skill files into `~/.claude/skills` so coding
-agents (Claude Code, Cursor) can drive the CLI in natural language:
+Add `--validate` to fail at connect on bad credentials or an unreachable
+endpoint, rather than on the first query. To see the storage requests when a
+connection misbehaves, set `RUST_LOG`:
 
 ```bash
-infino skills install
-infino skills status
+RUST_LOG=debug,object_store=trace infino table ls --uri s3://my-bucket/infino
 ```
 
-This complements the [MCP server](/integrations/mcp): skills are for shell-native
-agents, MCP is for tool-calling agents.
+### Infino Cloud
+
+Point `--uri` at your database's URL and pass an API key with `--api-key`, the
+`INFINO_API_KEY` environment variable, or a saved [profile](#log-in-and-use-profiles).
+Every command works as it does locally; only the URI changes. Provision the
+database once with `database create`:
+
+```bash
+export INFINO_API_KEY=inf_...
+infino database create --uri https://api.platform.infino.ws/my-app
+infino bm25-search docs body "object storage" -k 10 --fields _id,body --uri https://api.platform.infino.ws/my-app
+```
+
+Infino Cloud also loads data server-side, straight from your bucket: see [Load
+into Infino Cloud](/cli/cloud-load). For keys and roles, see
+[Authentication](/cloud/authentication).
+
+## Log in and use profiles
+
+On a workstation, save the key once instead of exporting it in every shell.
+`login` reads the key from a hidden prompt, or from stdin when piped. It never
+takes the key as an argument, so the key stays out of your shell history. With
+an Infino Cloud `--uri`, the key is checked against the service before it is
+saved, and the URI becomes the profile's default:
+
+```bash
+infino login --uri https://api.platform.infino.ws/my-app
+infino table ls
+```
+
+Keep several databases or accounts apart with named profiles, and pick one with
+`--profile` or `INFINO_PROFILE`:
+
+```bash
+printf %s "$STAGING_KEY" | infino login --profile staging --uri https://api.platform.infino.ws/my-app-staging
+infino table ls --profile staging
+```
+
+`whoami` shows what is in effect, with the key masked:
+
+```bash
+infino whoami
+```
+
+```
+profile:    default
+api key:    inf_…1234
+key source: profile
+uri:        https://api.platform.infino.ws/my-app
+config:     /home/you/.config/infino/config.toml
+```
+
+`infino logout --profile staging` removes a profile and its key. Profiles live
+in `$XDG_CONFIG_HOME/infino/config.toml`, or `~/.config/infino/config.toml`, on
+every OS, readable only by you (mode 0600).
+
+### Which key and URI a command uses
+
+The API key comes from the first of these that is set:
+
+1. `--api-key`
+2. `INFINO_API_KEY`
+3. the profile named by `--profile` or `INFINO_PROFILE`
+4. the config file's default profile
+
+The URI comes from `--uri` or `INFINO_URI`, then from the same profile.
+`login` itself ignores `--api-key` and `INFINO_API_KEY`, so an exported key
+can't replace the one you are saving. In CI, keep using `INFINO_API_KEY` from
+your secret store; `login` is for interactive machines.
 
 ## Learn more
 
-- Source, issues, and releases: [github.com/infino-ai/infino-cli](https://github.com/infino-ai/infino-cli)
-- Packages: [crates.io](https://crates.io/crates/infino-cli) · [npm](https://www.npmjs.com/package/@infino-ai/infino-cli)
+- [Command reference](/cli/reference): every command, flag, and the schema file.
+- [Maintain tables](/cli/maintenance): compaction, gc, and reindexing after an upgrade.
+- [Agent skills and MCP](/cli/scripting#agent-skills): let a coding agent drive the CLI.
+- Source, issues, and releases: [github.com/infino-ai/infino-cli](https://github.com/infino-ai/infino-cli).
+- Packages: [crates.io](https://crates.io/crates/infino-cli) and [npm](https://www.npmjs.com/package/@infino-ai/infino-cli).

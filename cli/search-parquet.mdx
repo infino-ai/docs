@@ -1,0 +1,320 @@
+---
+title: "Search Parquet files from your terminal"
+sidebarTitle: "Search Parquet"
+icon: "magnifying-glass"
+description: Make Parquet files searchable with the infino CLI. Create a table from Parquet, run BM25, vector, and hybrid search, and query it with SQL, on local disk or S3, GCS, and Azure.
+---
+
+You have Parquet files and you want full-text and vector search over them,
+without standing up a search cluster or copying the rows into another database.
+With the `infino` CLI that is one command to create a table from the files and
+one command per search. The table it writes is itself Parquet on your storage,
+with the search indexes inside the files, so any Parquet reader can still open
+it.
+
+This tutorial uses seven support tickets so it runs in a few seconds on a laptop.
+The same commands work on millions of rows, and the [last
+section](#run-it-on-s3) shows the S3 form. You need the CLI
+([install](/cli#install)) and, to make the sample file, Python with `pyarrow`.
+
+## Make a Parquet file
+
+Skip this step if you already have Parquet. Otherwise, save these tickets as
+`tickets.ndjson`:
+
+```json tickets.ndjson
+{"id": 1, "product": "storage", "title": "Upload to S3 bucket times out", "body": "Large uploads to the S3 bucket time out after 30 seconds on a slow network."}
+{"id": 2, "product": "billing", "title": "Charged twice this month", "body": "My card was charged twice for the December invoice."}
+{"id": 3, "product": "storage", "title": "Permission denied reading bucket", "body": "Reads from the bucket fail with access denied after rotating the IAM role."}
+{"id": 4, "product": "search", "title": "New rows missing from results", "body": "Rows inserted a minute ago do not show up in keyword search results."}
+{"id": 5, "product": "billing", "title": "Refund for unused seats", "body": "We removed five seats and would like a refund for the unused time."}
+{"id": 6, "product": "search", "title": "Slow queries on a large table", "body": "Hybrid search over a table with ten million rows takes several seconds."}
+{"id": 7, "product": "storage", "title": "Bucket listing is slow", "body": "Listing a bucket prefix with a million objects takes minutes."}
+```
+
+Then convert them with this script. It adds an `embedding` column so you can try
+vector search too. The vectors here are stand-ins, one direction per product; in
+your own data that column holds your embedding model's output.
+
+```python make_parquet.py
+import pyarrow as pa
+import pyarrow.json as pj
+import pyarrow.parquet as pq
+
+rows = pj.read_json("tickets.ndjson")
+
+# Stand-in 16-dimensional embeddings, one direction per product. In practice
+# this column holds your embedding model's output.
+axis = {"storage": 0, "billing": 1, "search": 2}
+vectors = [
+    [1.0 if i == axis[p] else 0.1 * ((n + i) % 3) for i in range(16)]
+    for n, p in enumerate(rows["product"].to_pylist())
+]
+rows = rows.append_column("embedding", pa.array(vectors, pa.list_(pa.float32(), 16)))
+
+pq.write_table(rows, "tickets.parquet")
+```
+
+```bash
+pip install pyarrow
+python3 make_parquet.py
+```
+
+<Note>
+Text columns can be plain Parquet `string`: the CLI stores them as
+`large_utf8`, the type full-text search needs. A vector column must be a
+fixed-size list of `float32`, 16 to 4096 dimensions.
+</Note>
+
+## Create a searchable table
+
+`table create --from-parquet` takes the schema from the file and loads its rows
+in the same step. The index flags say which columns to index: `--fts` for BM25
+full-text search, `--vector column:dim:metric` for vector search.
+
+```bash
+infino table create tickets --from-parquet tickets.parquet --fts title --fts body --vector embedding:16:cosine --uri file://./tickets
+```
+
+```
+created table `tickets` with 7 rows
+```
+
+`--uri` is where the table lives. Here it is a local directory, `./tickets`.
+Check what was created:
+
+```bash
+infino table ls --uri file://./tickets
+infino table describe tickets --uri file://./tickets
+```
+
+```
+tickets
+id	Int64
+product	LargeUtf8
+title	LargeUtf8
+body	LargeUtf8
+embedding	FixedSizeList(16 x Float32, field: 'element')
+```
+
+`--from-parquet` also takes a directory (every `*.parquet` inside), a quoted
+glob such as `'exports/*.parquet'`, or several paths. Rows are streamed and
+committed in windows of 256 MiB by default (`--batch-size-mb`), so a dataset
+larger than memory loads fine.
+
+## Search it
+
+Keyword search ranks rows with BM25. Pass `--fields` to choose the columns you
+get back; without it you get `_id` and `score` only.
+
+```bash
+infino bm25-search tickets body "bucket slow" -k 3 --fields id,title,score --uri file://./tickets
+```
+
+```
++----+----------------------------------+------------+
+| id | title                            | score      |
++----+----------------------------------+------------+
+| 1  | Upload to S3 bucket times out    | 1.0368625  |
+| 7  | Bucket listing is slow           | 0.40500277 |
+| 3  | Permission denied reading bucket | 0.3652184  |
++----+----------------------------------+------------+
+```
+
+A multi-word query matches any of the words by default. `--mode and` requires
+all of them:
+
+```bash
+infino bm25-search tickets body "bucket slow" --mode and --fields id,title --uri file://./tickets
+```
+
+```
++----+-------------------------------+
+| id | title                         |
++----+-------------------------------+
+| 1  | Upload to S3 bucket times out |
++----+-------------------------------+
+```
+
+Vector search takes a query vector as a JSON array in a file (or `-` for
+stdin). The CLI does not embed text: embed the question with the same model
+you used for the rows. For this tutorial, save a vector close to the "storage"
+direction:
+
+```json query.json
+[0.9, 0, 0.1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+```
+
+```bash
+infino vector-search tickets embedding --vector-file query.json -k 3 --fields id,title --uri file://./tickets
+```
+
+```
++----+----------------------------------+
+| id | title                            |
++----+----------------------------------+
+| 1  | Upload to S3 bucket times out    |
+| 7  | Bucket listing is slow           |
+| 3  | Permission denied reading bucket |
++----+----------------------------------+
+```
+
+Hybrid search runs both and fuses the two rankings with reciprocal rank
+fusion. Name the text column and query, then the vector column and vector:
+
+```bash
+infino hybrid-search tickets body "access denied" embedding --vector-file query.json -k 3 --fields id,title --uri file://./tickets
+```
+
+```
++----+----------------------------------+
+| id | title                            |
++----+----------------------------------+
+| 3  | Permission denied reading bucket |
+| 1  | Upload to S3 bucket times out    |
+| 7  | Bucket listing is slow           |
++----+----------------------------------+
+```
+
+To restrict a vector search to rows that match a keyword query, add a pushdown
+filter:
+
+```bash
+infino vector-search tickets embedding --vector-file query.json -k 3 --filter-column body --filter-query "network" --fields id,title --uri file://./tickets
+```
+
+```
++----+-------------------------------+
+| id | title                         |
++----+-------------------------------+
+| 1  | Upload to S3 bucket times out |
++----+-------------------------------+
+```
+
+And to count matches without fetching them:
+
+```bash
+infino count tickets body "bucket" --uri file://./tickets
+```
+
+```
+3
+```
+
+## Query it with SQL
+
+`infino query` runs SQL over the same table. Plain SQL works as you would
+expect:
+
+```bash
+infino query "SELECT product, count(*) AS tickets FROM tickets GROUP BY product ORDER BY tickets DESC" --uri file://./tickets
+```
+
+```
++---------+---------+
+| product | tickets |
++---------+---------+
+| storage | 3       |
+| billing | 2       |
+| search  | 2       |
++---------+---------+
+```
+
+Each search is also a table function, so you can join its results back to the
+table and filter or aggregate them. A BM25 search grouped by product:
+
+```bash
+infino query "SELECT t.product, count(*) AS matches FROM bm25_search('tickets', 'body', 'seconds minutes time', 10) s JOIN tickets t ON t._id = s._id GROUP BY t.product ORDER BY matches DESC" --uri file://./tickets
+```
+
+```
++---------+---------+
+| product | matches |
++---------+---------+
+| storage | 2       |
+| billing | 1       |
+| search  | 1       |
++---------+---------+
+```
+
+A hybrid search limited to one product. In SQL the query vector is a
+comma-separated string:
+
+```bash
+infino query "SELECT t.id, t.title FROM hybrid_search('tickets', 'body', 'slow', 'embedding', '0.9,0,0.1,0,0,0,0,0,0,0,0,0,0,0,0,0', 5) h JOIN tickets t ON t._id = h._id WHERE t.product = 'storage'" --uri file://./tickets
+```
+
+```
++----+----------------------------------+
+| id | title                            |
++----+----------------------------------+
+| 1  | Upload to S3 bucket times out    |
+| 7  | Bucket listing is slow           |
+| 3  | Permission denied reading bucket |
++----+----------------------------------+
+```
+
+The [SQL reference](/sql-reference) lists every search function and how its
+`score` is ordered. Add `--output json` or `--output csv` to any of these
+commands to pipe the rows somewhere else.
+
+## Add more files
+
+When a new export lands, append it. `row insert` takes the same file,
+directory, and glob forms as `--from-parquet`, and indexes the new rows as it
+writes them:
+
+```bash
+infino row insert tickets --file 'tickets*.parquet' --format parquet --uri file://./tickets
+```
+
+```
+ingested 7 rows into `tickets`
+```
+
+The new rows' schema must match the table's. For NDJSON, pass
+`--format ndjson`, or pipe the rows in on stdin.
+
+## Run it on S3
+
+Change `--uri` and every command above runs against object storage instead of
+local disk. The table's files are written to the bucket prefix you name:
+
+```bash
+infino table create tickets --from-parquet ./exports/ --fts title --fts body --vector embedding:16:cosine --uri s3://my-bucket/infino
+infino hybrid-search tickets body "access denied" embedding --vector-file query.json -k 10 --fields id,title --uri s3://my-bucket/infino
+```
+
+With no credential flags, the CLI uses the machine's ambient identity (an IAM
+role, managed identity, or workload identity). To pass credentials, region, or
+an S3-compatible endpoint explicitly, use `--storage-option`:
+
+```bash
+infino table ls --uri s3://my-bucket/infino \
+  --storage-option aws_access_key_id=... \
+  --storage-option aws_secret_access_key=... \
+  --storage-option aws_region=us-east-1
+```
+
+Google Cloud Storage (`gs://`) and Azure Blob (`az://`) work the same way. See
+[Connect](/cli#connect) for the keys each takes.
+
+Where the input files are read matters on S3:
+
+- `--from-parquet` and `row insert --file` read files from local disk. The
+  table can live on S3, but the input files stream through the machine running
+  the CLI. Run it close to the bucket for large datasets.
+- To load Parquet that already sits in a bucket without it passing through your
+  machine, use Infino Cloud's server-side `infino load`: see [Load into Infino
+  Cloud](/cli/cloud-load).
+
+## Next
+
+<CardGroup cols={2}>
+  <Card title="Search an events table" icon="list" href="/cli/events">
+    NDJSON logs with exact-match fields and JSON documents you can search by path.
+  </Card>
+  <Card title="Scripting and agents" icon="robot" href="/cli/scripting">
+    JSON output, stable exit codes, and running unattended in CI.
+  </Card>
+</CardGroup>

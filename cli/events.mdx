@@ -1,0 +1,293 @@
+---
+title: "Build a searchable events table with the CLI"
+sidebarTitle: "Search events and logs"
+icon: "list"
+description: Load NDJSON events or logs with the infino CLI, then search messages with BM25, match exact field values, search inside JSON payloads by path, and query JSON fields in SQL.
+---
+
+Events and logs mix three kinds of field: free text you want to search
+(`msg`), short values you want to match exactly (`host`), and a JSON payload
+whose shape changes from one event to the next (`doc`). This tutorial loads a
+few events from NDJSON and indexes each kind the way it is used, then searches
+and queries them from the terminal.
+
+Everything runs on local disk. To keep the table on S3, GCS, or Azure instead,
+change `--uri` as shown in [Connect](/cli#connect).
+
+## Describe the events
+
+The schema is a YAML list of columns. Every column you index for full-text
+search must be `large_utf8`.
+
+```yaml events.yaml
+- { name: ts, type: int64 }
+- { name: host, type: large_utf8 }
+- { name: level, type: utf8 }
+- { name: msg, type: large_utf8 }
+- { name: latency_ms, type: int64 }
+- { name: doc, type: large_utf8 }
+```
+
+Each line of the NDJSON file is one event. `doc` holds a JSON document stored
+as a string, so it is escaped:
+
+```json events.ndjson
+{"ts": 1767225600000, "host": "api-1", "level": "error", "msg": "Timeout connecting to the payments service", "latency_ms": 30012, "doc": "{\"user\": {\"id\": 42, \"country\": \"DE\"}, \"route\": \"/checkout\", \"status\": 504}"}
+{"ts": 1767225601000, "host": "api-2", "level": "info", "msg": "Checkout completed", "latency_ms": 182, "doc": "{\"user\": {\"id\": 7, \"country\": \"US\"}, \"route\": \"/checkout\", \"status\": 200}"}
+{"ts": 1767225602000, "host": "api-1", "level": "warn", "msg": "Retrying payments request after a timeout", "latency_ms": 5120, "doc": "{\"user\": {\"id\": 42, \"country\": \"DE\"}, \"route\": \"/checkout\", \"status\": 200}"}
+{"ts": 1767225603000, "host": "worker-1", "level": "error", "msg": "Failed to write invoice PDF to storage", "latency_ms": 950, "doc": "{\"user\": {\"id\": 19, \"country\": \"IN\"}, \"route\": \"/invoices\", \"status\": 500}"}
+{"ts": 1767225604000, "host": "api-2", "level": "info", "msg": "Search request served", "latency_ms": 41, "doc": "{\"user\": {\"id\": 7, \"country\": \"US\"}, \"route\": \"/search\", \"status\": 200}"}
+```
+
+<Note>
+A JSON column is read from NDJSON as a string. An unescaped object in that
+field (`"doc": {"user": ...}`) is refused with `expected string`.
+</Note>
+
+## Create the table
+
+```bash
+infino table create events --schema events.yaml --file events.ndjson --fts host:keyword --fts msg --fts-option msg:stemmer=english --fts doc:json_path --json-paths doc --range latency_ms --uri file://./logs
+```
+
+```
+created table `events` with 5 rows
+```
+
+Each flag indexes one column for the way it is searched:
+
+| Flag | What it does |
+| --- | --- |
+| `--fts host:keyword` | Indexes the whole value as one token, case kept, so `exact-match` finds `api-1` and nothing else. |
+| `--fts msg` | BM25 full-text index with the `standard` analyzer. |
+| `--fts-option msg:stemmer=english` | Stems English words, so `timeouts` matches `timeout`. |
+| `--fts doc:json_path` | Indexes every path in the JSON document, so you can search one field such as `doc.user.country`. |
+| `--json-paths doc` | Stores the document's paths as typed columns, so `json_get_int(doc, 'status')` reads a stored integer instead of parsing text. |
+| `--range latency_ms` | Range index for filters such as `latency_ms > 1000`. |
+
+The analyzers are `standard` (the default), `keyword`, `pattern`,
+`split_by_non_alpha` (useful for log lines and identifiers), and `json_path`.
+The [command reference](/cli/reference#index-flags) lists every option.
+
+## Search messages
+
+```bash
+infino bm25-search events msg "timeouts" -k 5 --fields host,msg --uri file://./logs
+```
+
+```
++-------+--------------------------------------------+
+| host  | msg                                        |
++-------+--------------------------------------------+
+| api-1 | Timeout connecting to the payments service |
+| api-1 | Retrying payments request after a timeout  |
++-------+--------------------------------------------+
+```
+
+The query said `timeouts`; the stemmer matched `Timeout` and `timeout`.
+
+## Match exact values
+
+`exact-match` returns every row whose value equals the one you give, unranked.
+On a `keyword` column that is the whole value, case included:
+
+```bash
+infino exact-match events host api-1 --fields ts,level,msg --uri file://./logs
+```
+
+```
++---------------+-------+--------------------------------------------+
+| ts            | level | msg                                        |
++---------------+-------+--------------------------------------------+
+| 1767225600000 | error | Timeout connecting to the payments service |
+| 1767225602000 | warn  | Retrying payments request after a timeout  |
++---------------+-------+--------------------------------------------+
+```
+
+`count` answers how many rows match without returning them:
+
+```bash
+infino count events msg "payments" --uri file://./logs
+```
+
+```
+2
+```
+
+## Search inside JSON documents
+
+With the `json_path` analyzer, a column name followed by a dotted path searches
+that one field of the document. Find the events for users in Germany:
+
+```bash
+infino bm25-search events doc.user.country "DE" -k 5 --fields host,msg --uri file://./logs
+```
+
+```
++-------+--------------------------------------------+
+| host  | msg                                        |
++-------+--------------------------------------------+
+| api-1 | Timeout connecting to the payments service |
+| api-1 | Retrying payments request after a timeout  |
++-------+--------------------------------------------+
+```
+
+Or the events on the checkout route:
+
+```bash
+infino bm25-search events doc.route "checkout" -k 5 --fields host,msg --uri file://./logs
+```
+
+```
++-------+--------------------------------------------+
+| host  | msg                                        |
++-------+--------------------------------------------+
+| api-1 | Timeout connecting to the payments service |
+| api-2 | Checkout completed                         |
+| api-1 | Retrying payments request after a timeout  |
++-------+--------------------------------------------+
+```
+
+## Query JSON fields in SQL
+
+The `json_get_*` functions read a value at a path: `json_get_str`,
+`json_get_int`, `json_get_float`, and `json_get_bool`, with each path step as
+its own argument. Because `doc` was created with `--json-paths`, these read
+typed stored values. Find the server errors:
+
+```bash
+infino query "SELECT host, msg, json_get_int(doc, 'status') AS status FROM events WHERE json_get_int(doc, 'status') >= 500" --uri file://./logs
+```
+
+```
++----------+--------------------------------------------+--------+
+| host     | msg                                        | status |
++----------+--------------------------------------------+--------+
+| api-1    | Timeout connecting to the payments service | 504    |
+| worker-1 | Failed to write invoice PDF to storage     | 500    |
++----------+--------------------------------------------+--------+
+```
+
+Group by a nested field:
+
+```bash
+infino query "SELECT json_get_str(doc, 'user', 'country') AS country, count(*) AS n FROM events GROUP BY country ORDER BY n DESC" --uri file://./logs
+```
+
+```
++---------+---+
+| country | n |
++---------+---+
+| DE      | 2 |
+| US      | 2 |
+| IN      | 1 |
++---------+---+
+```
+
+Ordinary columns filter as usual. The range index on `latency_ms` is there for
+filters like this one:
+
+```bash
+infino query "SELECT host, count(*) AS slow FROM events WHERE latency_ms > 1000 GROUP BY host" --uri file://./logs
+```
+
+```
++-------+------+
+| host  | slow |
++-------+------+
+| api-1 | 2    |
++-------+------+
+```
+
+## Get JSON out
+
+`--output json` writes one JSON object per row. A column holding a JSON
+document comes out as an escaped string:
+
+```bash
+infino query "SELECT host, doc FROM events WHERE level = 'error' LIMIT 1" --output json --uri file://./logs
+```
+
+```json
+{"host":"api-1","doc":"{\"user\": {\"id\": 42, \"country\": \"DE\"}, \"route\": \"/checkout\", \"status\": 504}"}
+```
+
+Add `--expand-json` to write it as nested JSON instead, at every depth, so it
+pipes straight into `jq`:
+
+```bash
+infino query "SELECT host, doc FROM events WHERE level = 'error' LIMIT 1" --output json --expand-json --uri file://./logs
+```
+
+```json
+{"host":"api-1","doc":{"user":{"id":42,"country":"DE"},"route":"/checkout","status":504}}
+```
+
+## Keep appending
+
+New events go in with `row insert`, from a file or from stdin:
+
+```json more.ndjson
+{"ts": 1767225605000, "host": "api-3", "level": "error", "msg": "Payments service returned 502", "latency_ms": 2400, "doc": "{\"user\": {\"id\": 8, \"country\": \"FR\"}, \"route\": \"/checkout\", \"status\": 502}"}
+```
+
+```bash
+infino row insert events --file more.ndjson --format ndjson --uri file://./logs
+```
+
+```
+ingested 1 rows into `events`
+```
+
+To pipe events in from another program, leave out `--file`: `your-exporter |
+infino row insert events --format ndjson --uri file://./logs` reads NDJSON from
+stdin until it ends. Rows are committed in windows of about 256 MiB
+(`--batch-size-mb` changes it), and once more at the end. Many small appends
+leave many small files behind; [compact them](/cli/maintenance) from time to
+time.
+
+## Declare the indexes in the schema file
+
+Instead of flags, the indexes can live in the YAML file, next to the columns.
+This is the same table as above:
+
+```yaml events-indexed.yaml
+columns:
+  - { name: ts, type: int64 }
+  - { name: host, type: large_utf8 }
+  - { name: level, type: utf8 }
+  - { name: msg, type: large_utf8 }
+  - { name: latency_ms, type: int64 }
+  - { name: doc, type: large_utf8 }
+index:
+  fts:
+    - { column: host, analyzer: keyword }
+    - { column: msg, stemmer: english }
+    - { column: doc, analyzer: json_path }
+  range: [latency_ms]
+  json_paths: [doc]
+```
+
+```bash
+infino table create events_v2 --schema events-indexed.yaml --file events.ndjson --uri file://./logs
+```
+
+```
+created table `events_v2` with 5 rows
+```
+
+Flags add to the file's `index:` section, so you can keep the usual indexes in
+the file and add one with a flag. Declaring the same column for the same index
+in both is an error. The full format is in the [command
+reference](/cli/reference#schema-file).
+
+## Next
+
+<CardGroup cols={2}>
+  <Card title="Maintain tables" icon="broom" href="/cli/maintenance">
+    Compact small files, reclaim storage, and reindex after an engine upgrade.
+  </Card>
+  <Card title="Load into Infino Cloud" icon="cloud-arrow-up" href="/cli/cloud-load">
+    Have the service load a bucket of events, server-side.
+  </Card>
+</CardGroup>

@@ -8,10 +8,12 @@
 //                          concatenated in document order. The quickstart is
 //                          written that way and connects to `memory://`, so it
 //                          needs no credentials: the program is executed.
-//   cli                    The CLI page. Its fence titles name real input files
-//                          (`schema.yaml`, `seed.ndjson`), so those are written
-//                          to disk, then every `infino …` line in the named
-//                          section is run through a shell, quoting and all.
+//   cli                    The CLI pages. Fence titles name real input files
+//                          (`schema.yaml`, `seed.ndjson`, `make_parquet.py`), so
+//                          those are written to disk, then every `infino …` and
+//                          `python3 …` line in the named sections is run through
+//                          a shell, quoting and all. Sections that need Infino
+//                          Cloud are left out of `sections` and not run.
 //   typecheck-program      A complete program that cannot run here (the hosted
 //                          quickstart needs an API key; the table guide calls
 //                          `gc`, which needs durable storage). Compiled, not run.
@@ -175,13 +177,21 @@ function dedupeImports(source) {
     .join("\n");
 }
 
-/** Write the CLI page's named input files, then run its documented commands. */
-function runCli(page, heading) {
-  const text = section(read(page), heading);
+/**
+ * Write the CLI page's named input files, then run its documented commands.
+ * A `python3 …` line runs too, with the harness's interpreter, so a page can
+ * show how it makes a Parquet input that no fenced block can hold. Several
+ * headings run in order in one directory, as a reader following a tutorial
+ * would; a section left out (one that needs Infino Cloud) is not run.
+ */
+function runCli(page, headings) {
+  const pageText = read(page);
+  const text = headings.map((h) => section(pageText, h)).join("\n");
+  const heading = headings.join(", ");
   const dir = workdir(page);
   for (const b of blocks(text)) {
     // A fence title that looks like a filename is an input file, not a snippet.
-    if (/^[\w.-]+\.(yaml|yml|json|ndjson|csv)$/.test(b.meta)) {
+    if (/^[\w.-]+\.(yaml|yml|json|ndjson|csv|py)$/.test(b.meta)) {
       writeFileSync(join(dir, b.meta), b.body);
     }
   }
@@ -189,13 +199,18 @@ function runCli(page, heading) {
     .filter((b) => b.lang === "bash")
     .flatMap((b) => b.body.split("\n"))
     .map((line) => line.trim())
-    .filter((line) => line.startsWith("infino "));
-  if (commands.length === 0) throw new Error(`no infino commands in ${page} § ${heading}`);
+    .filter((line) => line.startsWith("infino ") || line.startsWith("python3 "));
+  if (!commands.some((line) => line.startsWith("infino "))) {
+    throw new Error(`no infino commands in ${page} § ${heading}`);
+  }
   for (const line of commands) {
     const what = `cli ${line}`;
+    const run = line.startsWith("python3 ")
+      ? `${JSON.stringify(PYTHON)} ${line.slice("python3 ".length)}`
+      : line;
     try {
       // Through a shell, so the documented quoting is what gets exercised.
-      execFileSync("bash", ["-c", line], { cwd: dir, stdio: "pipe", timeout: TIMEOUT_MS });
+      execFileSync("bash", ["-c", run], { cwd: dir, stdio: "pipe", timeout: TIMEOUT_MS });
       ok(what);
     } catch (err) {
       fail(what, err);
@@ -449,7 +464,10 @@ function coverage() {
     cli: "bash",
   };
   const checkedPairs = new Set(
-    CONFIG.checks.filter((c) => wanted(c.mode)).map((c) => `${c.page}:${modeLang[c.mode]}`),
+    CONFIG.checks
+      .filter((c) => wanted(c.mode))
+      // A CLI page's Python is a script its `python3 …` line runs.
+      .flatMap((c) => [`${c.page}:${modeLang[c.mode]}`, ...(c.mode === "cli" ? [`${c.page}:python`] : [])]),
   );
   const gaps = [];
   let checked = 0;
@@ -515,7 +533,7 @@ for (const entry of CONFIG.checks) {
         runProgram(entry.page, "python", PYTHON, "py");
         break;
       case "cli":
-        runCli(entry.page, entry.section);
+        runCli(entry.page, entry.sections ?? [entry.section]);
         break;
       case "typecheck-program":
         typecheckNode(entry.page, { fragments: false });
