@@ -1,0 +1,143 @@
+---
+title: "Using SuperGrep"
+icon: "wand-magic-sparkles"
+description: Ask SuperGrep to review or fix a pull request, read its readiness score and review threads, and understand the per-account run limits.
+---
+
+Once SuperGrep is connected to a repository, you drive it from the pull request itself. This page
+covers how to start a run, the commands you can use, what SuperGrep posts back, and the limits on
+how many reviews run.
+
+## Starting a run
+
+SuperGrep posts a greeting comment on every pull request it can see. **Nothing runs until you ask
+it to** — the comment just gives you the quickest way to start, with **tick-to-start checkboxes**:
+
+- **Review** — review the PR and post findings
+- **Autofix** — review, then fix what it can and push the fixes
+- **Add OpenTelemetry to this PR** — instrument the code changed in this PR
+- **Add OpenTelemetry to the whole repo** — instrument the whole repository
+
+Tick a box and the matching run starts. You can also start a run two other ways:
+
+- **Comment a command** (below).
+- **Request a review from the SuperGrep team** — add it as a reviewer on the PR. (GitHub doesn't
+  list Apps as reviewers, so requesting the team is how you ask the App.) This runs a review.
+
+## Commands
+
+Comment one of these on a pull request:
+
+| Command | What it does |
+| --- | --- |
+| `/review` | Reviews the PR once and posts its findings. **Pushes nothing** — it only comments. |
+| `/autofix` | Reviews the PR, **fixes** what it can, and pushes the fixes to the PR's branch as commits. |
+| `/otel` | Adds OpenTelemetry instrumentation to the code changed in the PR. |
+| `/otel_all` | Adds OpenTelemetry instrumentation across the whole repository. |
+| `/context gs://<bucket>` | Loads an extra source — a storage bucket — into SuperGrep's searchable index, so reviews can draw on more than the diff. |
+
+<Note>
+Commands need **write access** to the repository — SuperGrep ignores one from someone who doesn't
+have it. Fixing is opt-in by design: a review never changes your code unless you ask for
+`/autofix` or one of the OpenTelemetry actions, because those push commits to the branch.
+</Note>
+
+### How `/autofix` works
+
+When you run `/autofix`, SuperGrep reviews the PR, then its **fixer** works through each finding
+that's safe to automate — editing the code, replying on the thread to say what it did (or why it
+skipped), and committing. The fix is pushed to the PR's branch, and the reviewer re-reads the
+changed code to make sure the fix is sound.
+
+If your PR has CI, SuperGrep waits for the checks on the commit it pushed, and if something it
+changed broke a check, it tries to fix that too — your CI's result, not the fixer's say-so, is
+what counts. Findings the fixer **shouldn't** touch on its own — anything that needs a human
+decision — are left for you on their thread, with the reason.
+
+## Adding OpenTelemetry
+
+Beyond reviewing and fixing, SuperGrep can add **OpenTelemetry** instrumentation to your code —
+handy for getting traces and metrics into a service that doesn't have them yet.
+
+- **`/otel`** (or the *Add OpenTelemetry to this PR* checkbox) instruments the code changed in the
+  pull request.
+- **`/otel_all`** (or the *…to the whole repo* checkbox) instruments the whole repository.
+
+Like `/autofix`, these push commits to the PR's branch, so the changes arrive as a diff for you to
+review.
+
+## Giving SuperGrep more context
+
+SuperGrep keeps a **searchable index** of your repository and searches it for context while it
+reviews. To add more than the repository itself, comment **`/context gs://<bucket>`** to load a
+storage bucket into that index — useful for design docs, specs, or related code you want reviews
+to be aware of.
+
+## SuperGrep as a reviewer
+
+SuperGrep reviews like a teammate, not a gate. When a person is added as a reviewer on a PR,
+SuperGrep reviews with their standards in mind — **learning each reviewer's bar and wording from
+their past reviews** — so they only need to step in when SuperGrep flags something for them.
+
+## Review threads
+
+Every finding SuperGrep raises becomes a **review thread** anchored to the exact line it's
+about. Each thread is grounded: the code SuperGrep quotes has to actually be at the line it
+cites, so a thread always points at real code.
+
+You can **reply on a thread** to answer SuperGrep. If you have write access and you answer a
+thread that was left for a human, the next `/autofix` picks up your reply and acts on it — your
+answer becomes the fixer's instruction. That's how you hand a judgment call back to SuperGrep
+once you've made the call.
+
+Across pushes, SuperGrep takes up the threads earlier reviews left open rather than starting
+over, and re-checks each one against the current code. Threads it has already resolved stay
+resolved.
+
+## The readiness score
+
+Every review ends with a **readiness score** as its first line — SuperGrep's summary of whether
+the PR looks ready to merge, as it sees it:
+
+- **`APPROVE: <confidence>`** — nothing is left for SuperGrep to do, and it's confident enough in
+  the PR. The confidence is a number from 0 to 1.
+- **`MANUAL-REVIEW-NEEDED: <confidence>`** — something still needs attention: an open finding, or
+  SuperGrep isn't confident enough to approve on its own.
+
+The score is derived from the **severity** of any open findings (`critical`, `high`, `medium`,
+`low`) and the reviewer's **confidence** in them. When SuperGrep is confident enough and nothing
+blocking is open, the approval is posted as an actual **GitHub approval** on the PR — unless a
+high- or critical-severity thread is still open, another thread is open, or the PR's head moved
+after the review, in which case the approval stays in the comment rather than becoming a formal
+GitHub approval.
+
+<Note>
+The readiness score is advice, not a merge gate — SuperGrep never merges your PR. Use the score
+and the open threads to decide what to do next.
+</Note>
+
+## Run limits
+
+Limits apply **per account** (the GitHub organization or user SuperGrep is installed into), so
+one busy repository can't starve the others:
+
+| Limit | Default |
+| --- | --- |
+| Reviews running at once | 2 |
+| Reviews per day (resets midnight UTC) | 20 |
+
+A request that's refused for a limit **costs nothing** — SuperGrep tells you on the PR why it
+didn't start (for example, the daily limit is reached), and you can ask again later.
+
+<AccordionGroup>
+  <Accordion title="Pull requests from forks">
+    SuperGrep doesn't review PRs from forks. A fork's code would run with access to the base
+    repository, which isn't safe. Push the branch to the repository itself and SuperGrep will
+    review it.
+  </Accordion>
+  <Accordion title="If a run stops partway through">
+    If an account runs out of credit mid-run, any findings and fixes already posted stand —
+    SuperGrep says on the PR that it couldn't finish. Add a payment card (or connect an account
+    with credit) and re-request the review. See [Pricing](/supergrep/pricing).
+  </Accordion>
+</AccordionGroup>
