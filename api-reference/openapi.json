@@ -3310,7 +3310,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The dataset's rules this table is given, word for word: what its\ndata cannot say about itself (how its rows are counted, what its\nflags exclude, which columns are not what their names suggest).\nAttached when the card is served, from the rules the platform ships\nand the deployment's own file; never stored."
+            "description": "The dataset's rules this table is given, word for word: what its\ndata cannot say about itself (how its rows are counted, what its\nflags exclude, which columns are not what their names suggest).\nAttached when the card is served, from the table's documentation and\nthe deployment's own file; never stored."
           }
         }
       },
@@ -3442,6 +3442,36 @@
           }
         },
         "additionalProperties": false
+      },
+      "DocumentedRule": {
+        "type": "object",
+        "description": "A rule for counting a table right, read from the documentation that\nshipped with its data.",
+        "required": [
+          "topic",
+          "rule",
+          "quotes"
+        ],
+        "properties": {
+          "quotes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The passages of the documentation the rule rests on, each found there."
+          },
+          "rule": {
+            "type": "string",
+            "description": "What to do in a query."
+          },
+          "source": {
+            "type": "string",
+            "description": "The documentation file its first passage is found in, by the path the\nsource names it with; empty where no one file holds it whole."
+          },
+          "topic": {
+            "type": "string",
+            "description": "What the rule is about: `excluded`, `metrics`, `activity`,\n`duplicates`, `dates` or `states`. A deployment's rule of this id\ntakes the place of the documentation's."
+          }
+        }
       },
       "DropTableRequest": {
         "type": "object",
@@ -4266,6 +4296,13 @@
             "type": "boolean",
             "description": "Always `true`: a load that would not be accepted is answered with\nits refusal instead."
           },
+          "docs_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why a documentation file the request names could not be read, as\nthe load's status would say it; the load is accepted without it."
+          },
           "job": {
             "type": "string",
             "description": "The name the load would have."
@@ -5017,7 +5054,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Documentation files to read for the table's context, beyond the ones\nfound under the source itself: object keys in the same root as the\nsource (the database's root for a `prefix` source, the bucket for a\n`bucket` one), each read whatever its name. For a data dictionary\nseveral tables share, kept beside their prefixes rather than copied\nunder each."
+            "description": "Documentation files to read for the table's context, beyond the ones\nfound under the source itself: object keys in the same root as the\nsource (the database's root for a `prefix` source, the bucket for a\n`bucket` one), each read whatever its name. For a data dictionary\nseveral tables share, kept beside their prefixes rather than copied\nunder each. One outside a bucket source's prefix is read with a\ncredential of its own, as the account's reader or on\nproof that the account owns a folder holding it. A file named here that cannot be read\ndoes not refuse the load: the table is described by the files that\nwere read, and the status names the file and why in `docs_error`.\nWith `sync`, each pass reads them again, so an edit reaches the table\nand a file that could not be read is picked up once it can."
           },
           "dry_run": {
             "type": "boolean",
@@ -5375,12 +5412,19 @@
           "updated_ms"
         ],
         "properties": {
+          "docs_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why a documentation file the request names could not be read, at\nadmission or by the last sync pass. The load goes on without it and\nthe table is described by what was read. Absent once the files are\nread."
+          },
           "error": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Why the load failed or stopped, or what it is waiting for; absent\nwhen there is nothing to say."
+            "description": "Why the load failed or stopped, or what it is waiting for; absent\nwhen there is nothing to say. A documentation file that could not be\nread is not said here but in `docs_error`."
           },
           "host": {
             "$ref": "#/components/schemas/HydrateHostView",
@@ -7075,27 +7119,6 @@
         },
         "additionalProperties": false
       },
-      "SyncMark": {
-        "type": "object",
-        "description": "Where a synced table stood when its card was last found describing it:\nits live row count, and the highest file number its sync had given.",
-        "required": [
-          "rows",
-          "last_file_no"
-        ],
-        "properties": {
-          "last_file_no": {
-            "type": "integer",
-            "format": "int32",
-            "description": "The highest file number the table's sync had given at that time.",
-            "minimum": 0
-          },
-          "rows": {
-            "type": "integer",
-            "format": "int64",
-            "description": "The table's live row count at that time."
-          }
-        }
-      },
       "TableCard": {
         "type": "object",
         "description": "One table's card: what the table holds, described for a model about to\nquery it.",
@@ -7116,6 +7139,13 @@
                 "description": "What the table is about, written once by the enrichment model.\nAbsent on the lean tier."
               }
             ]
+          },
+          "documented_rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DocumentedRule"
+            },
+            "description": "The rules the table's own documentation gives for counting it right,\nwith the passages they rest on. On a card as it is served they are in\nthe data source's `rules` instead, with the ones written by hand."
           },
           "graph": {
             "oneOf": [
@@ -7147,7 +7177,14 @@
               "string",
               "null"
             ],
-            "description": "The column holding each row's own link: a text column whose every\nvalue is an `http://` or `https://` address, a different one in each\nrow - a message's permalink, a page's URL. An answer cites a row by\nit, as a link a reader can follow, and the citation pass checks an\nanswer's links against it. Found on the values, never the name.\nAbsent when no column is that."
+            "description": "The column holding each row's own link: a text column whose every\nvalue is an `http://` or `https://` address - a message's permalink,\na page's URL - a different one in each row, or, where a load split\neach item into numbered pieces, a different one for each item, shared\nby its pieces alone. An answer cites a row by it, as a link a reader\ncan follow, and the citation pass checks an answer's links against\nit. Found on the values, never the name. Absent when no column is\nthat."
+          },
+          "link_piece_column": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where an item's pieces share its link, the integer column numbering\nthem from 0, so the pieces of one link read in their order make up\nthe item. Absent when each row's link is its own, and when no column\nis the link column."
           },
           "rows": {
             "type": "integer",
@@ -7239,6 +7276,15 @@
             "description": "Reserved; always absent.",
             "minimum": 0
           },
+          "passes_read_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix epoch milliseconds when the latest sync pass that a later look\nlet the card stand on ended; absent until a look does. A pass that\nended by then is not counted again.",
+            "minimum": 0
+          },
           "scanned_ms": {
             "type": [
               "integer",
@@ -7264,17 +7310,6 @@
             "format": "int64",
             "description": "The table's footprint on storage in bytes when the card was built,\nindexes included. Not the bytes billed: that is the response's\n`logical_bytes`.",
             "minimum": 0
-          },
-          "sync_mark": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/SyncMark",
-                "description": "Where the table's sync stood when this card was last found\ndescribing it: what the next sync pass is checked against to tell\nwhether it is the only change since. Absent for a table no sync\nkeeps, and on a record written before the field."
-              }
-            ]
           },
           "tier": {
             "$ref": "#/components/schemas/CardTier",
