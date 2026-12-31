@@ -749,6 +749,9 @@
           "501": {
             "description": "The request asked for a `rerank` and this deployment runs no grading model. Send the request without `rerank`."
           },
+          "502": {
+            "description": "The reranked lines were to be checked for injection and could not be, so none are returned. Try again."
+          },
           "503": {
             "description": "The database is still activating, or no capacity is free to serve it. Transient: retry after the `Retry-After` interval."
           }
@@ -2463,6 +2466,25 @@
         "format": "binary",
         "description": "A raw Arrow IPC stream request body: one record batch of rows, sent as\n`Content-Type: application/vnd.apache.arrow.stream`. The most efficient\ningest path — no JSON conversion; the batch's schema must match the\ntable's."
       },
+      "AskCall": {
+        "type": "object",
+        "description": "One retrieval call the sub-agent runs for its caller before its model's\nfirst turn (`AskRequest::calls`).",
+        "required": [
+          "tool",
+          "args"
+        ],
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "The tool's arguments, as the sub-agent's model gives them: `table`\nand `query` for a search (`column` names `bm25_search`'s text column,\n`text_column` `hybrid_search`'s), `sql` for `query_sql`, `table` and\n`literal` for `find`."
+          },
+          "tool": {
+            "type": "string",
+            "description": "The retrieval tool to run: one of `hybrid_search`, `vector_search`,\n`bm25_search`, `query_sql` and `find`."
+          }
+        },
+        "additionalProperties": false
+      },
       "Bm25SearchRequest": {
         "type": "object",
         "description": "`POST /v1/bm25_search/{database}`. Projection is optional (absent ⇒ the\nengine-native `_id` + `score`).",
@@ -2873,6 +2895,17 @@
               {
                 "$ref": "#/components/schemas/AnswerCoverage",
                 "description": "The composed answer's accounting, when the request asked for one and\nfacts were there to write from: which model wrote it, how long it\ntook, its tokens, and how many of its citations fall inside the facts\nit was shown. Absent when no answer was composed."
+              }
+            ]
+          },
+          "injection": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/InjectionCoverage",
+                "description": "The check of the facts for text planted to hijack the agent reading\nthem, when it ran: how many facts it read and in how many it withheld\ntext. Absent when no check ran."
               }
             ]
           },
@@ -3310,7 +3343,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The dataset's rules this table is given, word for word: what its\ndata cannot say about itself (how its rows are counted, what its\nflags exclude, which columns are not what their names suggest).\nAttached when the card is served, from the rules the platform ships\nand the deployment's own file; never stored."
+            "description": "The dataset's rules this table is given, word for word: what its\ndata cannot say about itself (how its rows are counted, what its\nflags exclude, which columns are not what their names suggest).\nAttached when the card is served, from the table's documentation and\nthe deployment's own file; never stored."
           }
         }
       },
@@ -3442,6 +3475,36 @@
           }
         },
         "additionalProperties": false
+      },
+      "DocumentedRule": {
+        "type": "object",
+        "description": "A rule for counting or querying a table right, read from the\ndocumentation that shipped with its data.",
+        "required": [
+          "topic",
+          "rule",
+          "quotes"
+        ],
+        "properties": {
+          "quotes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The passages of the documentation the rule rests on, each found there."
+          },
+          "rule": {
+            "type": "string",
+            "description": "What to do in a query."
+          },
+          "source": {
+            "type": "string",
+            "description": "The documentation file its first passage is found in, by the path the\nsource names it with; empty where no one file holds it whole."
+          },
+          "topic": {
+            "type": "string",
+            "description": "What the rule is about: `excluded`, `metrics`, `activity`,\n`duplicates`, `dates`, `states` or `reading`. A deployment's rule of this id\ntakes the place of the documentation's."
+          }
+        }
       },
       "DropTableRequest": {
         "type": "object",
@@ -3710,6 +3773,10 @@
           "ignore_case": {
             "type": "boolean",
             "description": "Match regardless of letter case."
+          },
+          "injection_check": {
+            "type": "boolean",
+            "description": "With `rerank`, check the returned lines for text planted to hijack the\nagent reading them, and withhold it: its place holds a note saying\nso. Off when absent; a deployment configured to check every reranked\nfind checks it either way. When the lines cannot be checked the find\nfails with 502 and returns none. Refused (400) without `rerank`."
           },
           "limit": {
             "type": [
@@ -4265,6 +4332,13 @@
           "admissible": {
             "type": "boolean",
             "description": "Always `true`: a load that would not be accepted is answered with\nits refusal instead."
+          },
+          "docs_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why a documentation file the request names could not be read, as\nthe load's status would say it; the load is accepted without it."
           },
           "job": {
             "type": "string",
@@ -5017,7 +5091,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Documentation files to read for the table's context, beyond the ones\nfound under the source itself: object keys in the same root as the\nsource (the database's root for a `prefix` source, the bucket for a\n`bucket` one), each read whatever its name. For a data dictionary\nseveral tables share, kept beside their prefixes rather than copied\nunder each."
+            "description": "Documentation files to read for the table's context, beyond the ones\nfound under the source itself: object keys in the same root as the\nsource (the database's root for a `prefix` source, the bucket for a\n`bucket` one), each read whatever its name. For a data dictionary\nseveral tables share, kept beside their prefixes rather than copied\nunder each. One outside a bucket source's prefix is read with a\ncredential of its own, as the account's reader or on\nproof that the account owns a folder holding it. A file named here that cannot be read\ndoes not refuse the load: the table is described by the files that\nwere read, and the status names the file and why in `docs_error`.\nWith `sync`, each pass reads them again, so an edit reaches the table\nand a file that could not be read is picked up once it can."
           },
           "dry_run": {
             "type": "boolean",
@@ -5375,12 +5449,19 @@
           "updated_ms"
         ],
         "properties": {
+          "docs_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why a documentation file the request names could not be read, at\nadmission or by the last sync pass. The load goes on without it and\nthe table is described by what was read. Absent once the files are\nread."
+          },
           "error": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Why the load failed or stopped, or what it is waiting for; absent\nwhen there is nothing to say."
+            "description": "Why the load failed or stopped, or what it is waiting for; absent\nwhen there is nothing to say. A documentation file that could not be\nread is not said here but in `docs_error`."
           },
           "host": {
             "$ref": "#/components/schemas/HydrateHostView",
@@ -5776,6 +5857,45 @@
         },
         "additionalProperties": false
       },
+      "InjectionCoverage": {
+        "type": "object",
+        "description": "What the check of a result's rows read and withheld.",
+        "required": [
+          "model",
+          "checked",
+          "withheld",
+          "ms",
+          "tokens"
+        ],
+        "properties": {
+          "checked": {
+            "type": "integer",
+            "description": "Rows checked: every row returned.",
+            "minimum": 0
+          },
+          "model": {
+            "type": "string",
+            "description": "The model that read the rows."
+          },
+          "ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How long the check took beside the grading, in milliseconds: 0 when\nthe grading's own calls asked everything.",
+            "minimum": 0
+          },
+          "tokens": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Input tokens of the calls the check made beside the grading's.",
+            "minimum": 0
+          },
+          "withheld": {
+            "type": "integer",
+            "description": "Rows in which text was withheld; the text's place in each holds a note\nsaying so.",
+            "minimum": 0
+          }
+        }
+      },
       "JoinCard": {
         "type": "object",
         "description": "One join between two tables, found on their values: the share of the\nreferencing side's distinct values that occur on the referenced side,\nand how the two sides are written in a predicate.\n\nThe sides are columns, or an expression over a column where the values\nmeet only through one, such as a path's first segment against a project\nname.",
@@ -6131,6 +6251,44 @@
           "or",
           "and"
         ]
+      },
+      "PrefilterCoverage": {
+        "type": "object",
+        "description": "What a grade's prefilter did: the rows it ranked, how many of its best\nwent on to the grading model, how long its call took and the tokens it\nread. The rows it did not keep come after the graded ones, in its order.",
+        "required": [
+          "model",
+          "ranked",
+          "kept",
+          "ms"
+        ],
+        "properties": {
+          "kept": {
+            "type": "integer",
+            "description": "Rows it passed on to the grading model.",
+            "minimum": 0
+          },
+          "model": {
+            "type": "string",
+            "description": "The reranking model that ranked the rows."
+          },
+          "ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How long its call took, in milliseconds.",
+            "minimum": 0
+          },
+          "ranked": {
+            "type": "integer",
+            "description": "Rows it ranked.",
+            "minimum": 0
+          },
+          "tokens": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Tokens its call read, as the provider counted them; billed at the\nreranking model's rate.",
+            "minimum": 0
+          }
+        }
       },
       "PrefixCard": {
         "type": "object",
@@ -6827,13 +6985,17 @@
       "SubAgentRequest": {
         "type": "object",
         "description": "`POST /v1/sub_agent/{database}`: a question about the database's data,\nand how to scope and bound the retrieval that answers it. An unknown\nfield is refused.",
-        "required": [
-          "question"
-        ],
         "properties": {
           "answer": {
             "type": "boolean",
             "description": "Compose a written answer from the facts as well: once the facts are\nfinal, a model is shown them with every line numbered as it is in\nthe source and writes the answer for a developer, citing the facts'\nlines. The facts still come back beside it, and the answer's\ncitations are checked against them, repaired where the facts say\nwhere a citation belongs, and, on a deployment that runs a grading\nmodel, graded against the lines they cite (`coverage.answer` reports\nall of it). A caller that writes its own prose leaves this off and\nreads the facts."
+          },
+          "calls": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AskCall"
+            },
+            "description": "Queries the caller already wrote, run all at once in place of the\nsub-agent writing its own: each a tool of the sub-agent's with the\narguments its model would give it. No model turn is taken. The rows\nthey return are one result, graded once for the question, when there\nis one, before the top `k` come back. When none returns rows, the\nask ends with none (`escalated`). At most 16; not with `facts`."
           },
           "context": {
             "type": [
@@ -6855,6 +7017,10 @@
           "include_transcript": {
             "type": "boolean",
             "description": "Return the whole conversation, every model reply and tool result,\nas `transcript` beside the facts."
+          },
+          "injection_check": {
+            "type": "boolean",
+            "description": "Check the facts for text planted to hijack the agent reading them\nbefore they come back, and withhold it: its place holds a note saying\nso, the rest of the row as it was. Off when absent; a deployment\nconfigured to check every ask checks it either way. When the facts\ncannot be checked the ask fails with 502 and returns none. Refused\n(400) on a deployment that runs no grading model."
           },
           "k": {
             "type": [
@@ -6900,7 +7066,7 @@
           },
           "question": {
             "type": "string",
-            "description": "The question, in natural language, about the database's data. What\nthe question names (its numbers, names, quoted terms and\nidentifiers) is what a validated result must contain, so put only\nthe question here."
+            "description": "The question, in natural language, about the database's data. What\nthe question names (its numbers, names, quoted terms and\nidentifiers) is what a validated result must contain, so put only\nthe question here. Empty only beside `calls`, for queries no\nquestion came with: their rows then come back as they returned,\nheld to no words and not graded."
           },
           "table": {
             "type": [
@@ -7075,27 +7241,6 @@
         },
         "additionalProperties": false
       },
-      "SyncMark": {
-        "type": "object",
-        "description": "Where a synced table stood when its card was last found describing it:\nits live row count, and the highest file number its sync had given.",
-        "required": [
-          "rows",
-          "last_file_no"
-        ],
-        "properties": {
-          "last_file_no": {
-            "type": "integer",
-            "format": "int32",
-            "description": "The highest file number the table's sync had given at that time.",
-            "minimum": 0
-          },
-          "rows": {
-            "type": "integer",
-            "format": "int64",
-            "description": "The table's live row count at that time."
-          }
-        }
-      },
       "TableCard": {
         "type": "object",
         "description": "One table's card: what the table holds, described for a model about to\nquery it.",
@@ -7116,6 +7261,13 @@
                 "description": "What the table is about, written once by the enrichment model.\nAbsent on the lean tier."
               }
             ]
+          },
+          "documented_rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DocumentedRule"
+            },
+            "description": "The rules the table's own documentation gives for counting it right,\nwith the passages they rest on. On a card as it is served they are in\nthe data source's `rules` instead, with the ones written by hand."
           },
           "graph": {
             "oneOf": [
@@ -7147,7 +7299,14 @@
               "string",
               "null"
             ],
-            "description": "The column holding each row's own link: a text column whose every\nvalue is an `http://` or `https://` address, a different one in each\nrow - a message's permalink, a page's URL. An answer cites a row by\nit, as a link a reader can follow, and the citation pass checks an\nanswer's links against it. Found on the values, never the name.\nAbsent when no column is that."
+            "description": "The column holding each row's own link: a text column whose every\nvalue is an `http://` or `https://` address - a message's permalink,\na page's URL - a different one in each row, or, where a load split\neach item into numbered pieces, a different one for each item, shared\nby its pieces alone. An answer cites a row by it, as a link a reader\ncan follow, and the citation pass checks an answer's links against\nit. Found on the values, never the name. Absent when no column is\nthat."
+          },
+          "link_piece_column": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where an item's pieces share its link, the integer column numbering\nthem from 0, so the pieces of one link read in their order make up\nthe item. Absent when each row's link is its own, and when no column\nis the link column."
           },
           "rows": {
             "type": "integer",
@@ -7239,6 +7398,15 @@
             "description": "Reserved; always absent.",
             "minimum": 0
           },
+          "passes_read_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix epoch milliseconds when the latest sync pass that a later look\nlet the card stand on ended; absent until a look does. A pass that\nended by then is not counted again.",
+            "minimum": 0
+          },
           "scanned_ms": {
             "type": [
               "integer",
@@ -7250,7 +7418,7 @@
           },
           "sketched": {
             "type": "boolean",
-            "description": "Whether the build that wrote this lean record took the value\nsamples (`sketches`) at all: false on a record written before they\nexisted, which is rebuilt once."
+            "description": "Whether the build that wrote this lean record took the value\nsamples (`sketches`) at all: false on a record written before they\nexisted, or when reading them failed. Such a record is rebuilt."
           },
           "sketches": {
             "type": "array",
@@ -7264,17 +7432,6 @@
             "format": "int64",
             "description": "The table's footprint on storage in bytes when the card was built,\nindexes included. Not the bytes billed: that is the response's\n`logical_bytes`.",
             "minimum": 0
-          },
-          "sync_mark": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/SyncMark",
-                "description": "Where the table's sync stood when this card was last found\ndescribing it: what the next sync pass is checked against to tell\nwhether it is the only change since. Absent for a table no sync\nkeeps, and on a record written before the field."
-              }
-            ]
           },
           "tier": {
             "$ref": "#/components/schemas/CardTier",
@@ -7404,13 +7561,36 @@
           "ms": {
             "type": "integer",
             "format": "int64",
-            "description": "How long the pass took, in milliseconds, every call in flight\ntogether.",
+            "description": "How long the pass took, in milliseconds. Its calls run side by side,\nso this is wall time, not their sum.",
             "minimum": 0
+          },
+          "prefilter": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PrefilterCoverage",
+                "description": "What the prefilter did before the grading model read the rows, when\nit ran (the deployment runs one, and the grade had more rows than it\nkeeps); absent otherwise."
+              }
+            ]
           },
           "scored": {
             "type": "integer",
             "description": "Rows put to the model.",
             "minimum": 0
+          },
+          "scores": {
+            "type": "array",
+            "items": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "For a query's `rerank`: how well each returned row answers the\nquestion by the grading model, in percent, in the order of the rows;\n`null` for a row it did not answer for. Absent everywhere else."
           },
           "tokens": {
             "type": "integer",
