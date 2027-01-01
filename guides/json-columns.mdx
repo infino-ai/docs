@@ -182,7 +182,8 @@ by parsing. An ungrouped, unfiltered `MIN`, `MAX` or `COUNT` of `json_get_int`,
 without reading the column. The cost is a typed copy of the values in every file.
 
 <Note>
-Typed paths can only be declared from Rust for now, with `IndexSpec::json_paths`. A table
+Typed paths can be declared from Rust with `IndexSpec::json_paths` or from the CLI with
+`infino table create --json-paths`, and not yet from Python or Node.js. A table
 created this way is read with the same SQL from Python and Node.js.
 </Note>
 
