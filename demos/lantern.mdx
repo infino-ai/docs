@@ -39,11 +39,11 @@ tokens spent.
 
 | In the demo | Infino feature |
 | --- | --- |
-| Keyword search tool | BM25 full-text search |
-| Semantic search tool | Vector search over the chunk embeddings |
-| Hybrid search tool (the default) | Fused keyword and vector ranking in one call |
+| `infino_code_find` tool | Exact text search |
+| `infino_code_sql` tool | BM25-ranked and aggregate queries in SQL |
+| `infino_code_read` tool | File contents |
 | Under-the-hood inspector | SQL over the same table, plus the literal storage layout |
-| Live indexing | One table per repo with full-text and vector indexes, appended in batches |
+| Live indexing | One table per repo with a full-text index, appended in batches |
 
 The agent talks to Infino through the same tool names the
 [Infino MCP server](/integrations/mcp) exposes, so what you see is what
